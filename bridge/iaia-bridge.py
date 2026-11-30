@@ -304,20 +304,30 @@ hist_lock = threading.Lock()
 hist_items = []           # más nuevo primero: {id, kind: call|say|voluntary, text, t, from, state, reply, source, err}
 
 
-SYS_ALERT_TTL_S = 30 * 24 * 3600     # las alertas técnicas se ven en «Estat del sistema» y no ocupan sitio de los 30 mensajes
-SYS_ALERT_MAX = 30
+SEP_TTL_S = 30 * 24 * 3600           # historiales propios: alertas técnicas y avisos de recordatorios (no restan sitio a los 30 mensajes)
+SEP_MAX = 30                         # máximo por apartado
+SYS_ALERT_TTL_S, SYS_ALERT_MAX = SEP_TTL_S, SEP_MAX
+
+
+def _bucket(i):
+    """Cada apartado de la app tiene su propio historial: «system» (Estat del sistema), «reminder» (Recordatoris > Realitzats)
+    y el resto (Missatges recents: conversaciones, voluntarios y avisos de temporizador)."""
+    if i.get("kind") == "alert" and i.get("category") in ("system", "reminder"):
+        return i["category"]
+    return "msg"
 
 
 def _is_sys_alert(i):
-    return i.get("kind") == "alert" and i.get("category") == "system"
+    return _bucket(i) == "system"
 
 
 def _hist_prune_locked():
     now = time.time()
     n0 = len(hist_items)
-    reg = [i for i in hist_items if not _is_sys_alert(i) and i.get("t", 0) >= now - HISTORY_TTL_S][:HISTORY_MAX]
-    sy = [i for i in hist_items if _is_sys_alert(i) and i.get("t", 0) >= now - SYS_ALERT_TTL_S][:SYS_ALERT_MAX]
-    hist_items[:] = sorted(reg + sy, key=lambda i: i.get("t", 0), reverse=True)
+    keep = []
+    for b, ttl, mx in (("msg", HISTORY_TTL_S, HISTORY_MAX), ("system", SEP_TTL_S, SEP_MAX), ("reminder", SEP_TTL_S, SEP_MAX)):
+        keep += [i for i in hist_items if _bucket(i) == b and i.get("t", 0) >= now - ttl][:mx]
+    hist_items[:] = sorted(keep, key=lambda i: i.get("t", 0), reverse=True)
     return len(hist_items) != n0
 
 

@@ -214,7 +214,15 @@ Permisos ACL: no hacen falta nuevos (mismos topics `messages` y `history`, ya au
 
 `state`: `pending`, `done` o `missed` (la Pi estaba apagada y pasaron más de 2 h). Pendientes por fecha; los últimos 20 realizados. El `id` es único y estable. La skill emite `iaia.reminders.changed` en el bus al crear o ejecutar un recordatorio y el puente republica en el acto (además comprueba el fichero cada 30 s por si se perdiera el evento). Todos los familiares con la misma `<id>` reciben lo mismo; otra IAIA tiene otra `<id>` y otros topics. Es solo consulta: no hay órdenes para crear, editar o cancelar desde la app.
 
-**Alertas técnicas** (`kind: "alert"`, `category: "system"`): siguen en `items`, pero ya no cuentan en los 30 mensajes (se guardan aparte: hasta 30 durante 30 días) y la app las muestra en «Estat del sistema», no en los mensajes recientes. Los avisos de temporizador y recordatorio siguen en la conversación.
+**Historiales independientes** (el campo `items` del historial agrupa tres cupos que no se restan sitio entre sí):
+
+| Cupo | Qué contiene | Límite | Dónde se ve en la app |
+|---|---|---|---|
+| Mensajes | llamadas, mensajes `say`, voluntarios y avisos de temporizador | 30, 7 días | «Missatges recents» |
+| `alert`/`system` | alertas técnicas | 30, 30 días | «Estat del sistema» |
+| `alert`/`reminder` | avisos de recordatorios realizados | 30, 30 días | «Recordatoris» > «Realitzats» (la app los oculta de los mensajes recientes) |
+
+Así los avisos no reducen el número de conversaciones disponibles. Los datos ya guardados se conservan al cambiar de cupo.
 
 ### 4.2 sexies. Gestión de recordatorios desde la app (órdenes `rem`)
 
