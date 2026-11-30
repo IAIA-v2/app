@@ -304,13 +304,15 @@ recent_sent = {}          # texto normalizado -> hora del último envío (anti-d
 send_lock = threading.Lock()
 
 
-def send_to_app(texto, source="iaia_voluntary", mid=None, tipo="message"):
+def send_to_app(texto, source="iaia_voluntary", mid=None, tipo="message", category=None):
     """Publica el mensaje en iaia/<id>/messages. Devuelve (publicado_en_broker, id, error)."""
     mid = mid or f"m{int(time.time() * 1000):x}"
     if not client.is_connected():
         log("ERROR send_to_app: sin conexión MQTT")
         return False, mid, "Sin conexión con el broker"
     payload = {"id": mid, "type": tipo, "source": source, "text": str(texto), "ts": int(time.time())}
+    if category:
+        payload["category"] = category                 # timer | reminder | system (avisos, issue #9)
     try:
         res = client.publish(T_MESSAGES, json.dumps(payload, ensure_ascii=False), qos=1, retain=False)
         if res.rc != mqtt.MQTT_ERR_SUCCESS:
@@ -371,12 +373,313 @@ def on_app_send(message):
 bus.on("iaia.app.send", on_app_send)
 
 
+# ---- Avisos y alertas hacia la app (issue #9) ----
+# Categorías: timer (temporizador acabado), reminder (recordatorio), system (alerta del sistema).
+# Todo aviso se guarda SIEMPRE primero en el historial local (kind "alert"): si MQTT está caído se queda "pending" y se
+# publica al volver la conexión (el historial retenido se republica en on_connect y los pendientes se reenvían en vivo).
+# El envío en vivo (topic messages + msg_ack de la app) es un extra para el aviso inmediato; nunca bloquea la voz local.
+STATE_DIR = os.path.expanduser("~/.local/state/iaia-bridge")
+SEEN_PATH = os.path.join(STATE_DIR, "avisos-vistos.json")
+MON_PATH = os.path.join(STATE_DIR, "monitor-estado.json")
+CATEGORIES = ("timer", "reminder", "system")
+notif_lock = threading.Lock()
+notif_seen = {}               # id -> hora; anti-duplicados también tras reiniciar el puente
+
+
+def _load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def _save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+notif_seen.update(_load_json(SEEN_PATH, {}))
+
+
+def notify_app(category, text, nid):
+    """Guarda el aviso en el historial compartido y lo envía a la app si hay conexión. Devuelve el estado final."""
+    text = " ".join(str(text).split())[:MSG_MAX_CHARS]
+    nid = str(nid)
+    if category not in CATEGORIES or not text:
+        log("Aviso rechazado (categoría o texto no válidos):", category)
+        return "rejected"
+    with notif_lock:
+        now = time.time()
+        for k in [k for k, t in notif_seen.items() if now - t > HISTORY_TTL_S]:
+            notif_seen.pop(k, None)
+        if nid in notif_seen:
+            log("Aviso duplicado ignorado:", nid)
+            return "duplicate"
+        notif_seen[nid] = now
+        _save_json(SEEN_PATH, notif_seen)
+    item = {"id": nid, "kind": "alert", "category": category, "source": "iaia_alert", "text": text, "from": "", "state": "pending"}
+    hist_add(item)                                     # persistente; se republica solo al volver MQTT
+    return _push_alert(item)
+
+
+def _push_alert(item):
+    nid = item["id"]
+    if not client.is_connected():
+        log("Aviso guardado, pendiente de enviar (sin MQTT):", nid)
+        return "pending"
+    ev = threading.Event()
+    app_waiters[nid] = ev
+    try:
+        published, _, err = send_to_app(item["text"], source="iaia_alert", mid=nid, tipo="alert", category=item["category"])
+        if not published:
+            log("Aviso pendiente:", nid, err)
+            return "pending"
+        state = "delivered" if ev.wait(APP_ACK_WAIT_S) else "published"
+        hist_update(nid, state=state)
+        log("Aviso", item["category"], state, nid)
+        return state
+    finally:
+        app_waiters.pop(nid, None)
+
+
+def flush_pending_alerts():
+    """Tras recuperar MQTT: reenvía en vivo los avisos que quedaron pendientes (la app los deduplica por id)."""
+    with hist_lock:
+        pend = [dict(i) for i in hist_items if i.get("kind") == "alert" and i.get("state") == "pending"]
+    for it in reversed(pend):
+        _push_alert(it)
+
+
+def on_app_notify(message):
+    d = message.data
+    threading.Thread(target=notify_app, args=(d.get("category", ""), d.get("text", ""), d.get("id") or f"n{int(time.time() * 1000):x}"),
+                     daemon=True).start()
+
+
+bus.on("iaia.app.notify", on_app_notify)
+
+# -- temporizadores: el puente ve cuándo se crea (duración dicha) y cuándo caduca (diálogo expired_timer de ovos-skill-alerts).
+#    Si el temporizador se cancela, la skill no dice nada al caducar, así que no hay aviso.
+timers_made = []              # [(hora prevista de caducidad, texto de la duración)]
+
+
+def _on_timer_created(m):
+    txt = str(m.data.get("duration") or "").strip()
+    if not txt:
+        return
+    try:
+        from ovos_date_parser import extract_duration
+        td = extract_duration(txt, "ca-es")[0]
+        secs = td.total_seconds() if td else 0
+    except Exception:
+        secs = 0
+    if secs > 0:
+        timers_made.append((time.time() + secs, re.sub(r"^de\s+", "", txt)))
+        del timers_made[:-20]
+
+
+def _on_speak_dialog(m):
+    meta = m.data.get("meta") or {}
+    if meta.get("dialog") != "expired_timer":
+        return
+    now = time.time()
+    best = None
+    for t in list(timers_made):
+        if now - t[0] > 120:
+            timers_made.remove(t)                      # temporizador cancelado o ya pasado
+        elif abs(t[0] - now) <= 15 and (best is None or abs(t[0] - now) < abs(best[0] - now)):
+            best = t
+    if best:
+        timers_made.remove(best)
+        text = f"El temporitzador de {best[1]} ha finalitzat."
+    else:
+        text = "El temporitzador ha finalitzat."
+    nid = f"tm{int(now // 90)}{abs(hash(text)) % 100000}"      # la skill repite el diálogo cada 20 s: misma ventana de 90 s = mismo aviso
+    threading.Thread(target=notify_app, args=("timer", text, nid), daemon=True).start()
+
+
+bus.on("ovos-skill-alerts.openvoiceos:create_timer", _on_timer_created)
+bus.on("speak", _on_speak_dialog)
+bus.on("ovos.utterance.speak", _on_speak_dialog)
+
+# -- vigilante ligero de errores importantes (un solo hilo, sin servicios nuevos) --
+MON = CONF.get("monitor", {}) if isinstance(CONF.get("monitor"), dict) else {}
+MON_ENABLED = bool(MON.get("enabled", True))
+MON_INTERVAL_S = float(MON.get("interval_s", 60))
+MON_GRACE_S = float(MON.get("grace_s", 180))          # tras arrancar el puente no se vigila nada (el arranque de OVOS es lento)
+MQTT_MIN_S = float(MON.get("mqtt_min_s", 120))      # caídas de MQTT más cortas que esto no se avisan
+MON_REPEAT_S = float(MON.get("repeat_s", 12 * 3600))  # si la misma incidencia sigue activa, un único recordatorio cada 12 h
+SERVICES = {"ovos-messagebus": "el bus de missatges", "ovos-skills": "les habilitats d'IAIA", "ovos-listener": "el reconeixement de veu",
+            "ovos-audio": "la síntesi de veu", "ovos-phal": "el maquinari (PHAL)"}
+TEMP_MAX_C, DISK_MAX_PCT = 80.0, 90.0
+ERR_WINDOW_S, ERR_MAX = 600, 5                          # 5 errores reales de STT/TTS en 10 min = fallo persistente
+LOG_DIR = os.path.expanduser("~/.local/state/mycroft")
+STT_RX = re.compile(r"- ERROR - .*(Failed to open microphone|stt|transcri)", re.I)
+TTS_RX = re.compile(r"- ERROR - .*(tts|piper|aplay|pw-play|playback)", re.I)
+sim = {}                      # simulación controlada de pruebas: clave -> (valor, caduca)   (evento iaia.monitor.sim)
+mon_state = _load_json(MON_PATH, {})   # clave -> {"active": bool, "sent": ts}
+mon_bad = {}                  # clave -> comprobaciones malas seguidas
+mon_ok = {}                   # clave -> comprobaciones buenas seguidas
+outage = {"since": None}
+
+
+def _sim(key, real):
+    v = sim.get(key)
+    if v and v[1] > time.time():
+        return v[0]
+    return real
+
+
+def _svc_active(name):
+    try:
+        import subprocess
+        r = subprocess.run(["systemctl", "--user", "is-active", name], capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() == "active"
+    except Exception:
+        return True            # si no se puede comprobar, no se alerta
+
+
+def _temp_c():
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            return int(f.read().strip()) / 1000.0
+    except Exception:
+        return 0.0
+
+
+def _disk_pct():
+    try:
+        st = os.statvfs("/")
+        return 100.0 * (1 - st.f_bavail / st.f_blocks)
+    except Exception:
+        return 0.0
+
+
+def _recent_errors(fname, rx):
+    """Errores reales de las últimas líneas del log en los últimos ERR_WINDOW_S segundos."""
+    try:
+        path = os.path.join(LOG_DIR, fname)
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 400000))
+            lines = f.read().decode("utf-8", "ignore").splitlines()
+    except Exception:
+        return 0
+    lim = time.time() - ERR_WINDOW_S
+    n = 0
+    for ln in lines[-3000:]:
+        if "ERROR" not in ln or not rx.search(ln):
+            continue
+        try:
+            if time.mktime(time.strptime(ln[:19], "%Y-%m-%d %H:%M:%S")) >= lim:
+                n += 1
+        except Exception:
+            pass
+    return n
+
+
+def _mon_update(key, bad, text, need_bad=3, need_ok=3):
+    """Dispara UNA alerta cuando la condición se mantiene need_bad revisiones seguidas; se rearma tras need_ok revisiones buenas."""
+    st = mon_state.setdefault(key, {"active": False, "sent": 0})
+    if bad:
+        mon_ok[key] = 0
+        mon_bad[key] = mon_bad.get(key, 0) + 1
+        due = mon_bad[key] >= need_bad and (not st["active"] or time.time() - st["sent"] > MON_REPEAT_S)
+        if due:
+            st["active"], st["sent"] = True, time.time()
+            _save_json(MON_PATH, mon_state)
+            notify_app("system", text, f"sys-{key}-{int(time.time())}")
+    else:
+        mon_bad[key] = 0
+        mon_ok[key] = mon_ok.get(key, 0) + 1
+        if st["active"] and mon_ok[key] >= need_ok:
+            st["active"] = False
+            _save_json(MON_PATH, mon_state)
+
+
+def monitor_once():
+    for svc, nom in SERVICES.items():
+        up = _svc_active(svc) if sim.get("svc:" + svc, (None, 0))[1] <= time.time() else sim["svc:" + svc][0]
+        _mon_update("svc-" + svc, not up, f"Alerta del sistema: {nom} no funciona ({svc}). Ho he de revisar.")
+    t = _sim("temp", _temp_c())
+    _mon_update("temp", t >= TEMP_MAX_C, f"Alerta del sistema: la Raspberry està massa calenta ({t:.0f} °C).")
+    d = _sim("disk", _disk_pct())
+    _mon_update("disk", d >= DISK_MAX_PCT, f"Alerta del sistema: queda poc espai d'emmagatzematge ({d:.0f} % ple).", need_bad=2)
+    n = _sim("stt", _recent_errors("voice.log", STT_RX))
+    _mon_update("stt", n >= ERR_MAX, "Alerta del sistema: el reconeixement de veu falla de manera repetida.", need_bad=1)
+    n = _sim("tts", _recent_errors("audio.log", TTS_RX))
+    _mon_update("tts", n >= ERR_MAX, "Alerta del sistema: la síntesi de veu falla de manera repetida.", need_bad=1)
+
+
+def monitor_loop():
+    time.sleep(MON_GRACE_S)
+    log("Vigilante de errores activo (cada", MON_INTERVAL_S, "s)")
+    while True:
+        try:
+            monitor_once()
+        except Exception as e:
+            log("Error en el vigilante:", e)
+        time.sleep(MON_INTERVAL_S)
+
+
+def _on_sim(m):
+    d = m.data
+    sim[str(d.get("key"))] = (d.get("value"), time.time() + float(d.get("secs", 300)))
+    log("Simulación de prueba:", d.get("key"), d.get("value"))
+
+
+bus.on("iaia.monitor.sim", _on_sim)
+
+
+def _on_mqtt_cut(m):
+    """Solo para pruebas controladas: corta la conexión MQTT del puente N segundos y la restablece (no toca el broker)."""
+    secs = float(m.data.get("secs", 10))
+
+    def run():
+        log("PRUEBA: corto MQTT", secs, "s")
+        client.disconnect()
+        time.sleep(secs)
+        log("PRUEBA: restablezco MQTT")
+        try:
+            client.reconnect()
+        except Exception as e:
+            log("PRUEBA: error al reconectar:", e)
+    threading.Thread(target=run, daemon=True).start()
+
+
+bus.on("iaia.monitor.mqtt_cut", _on_mqtt_cut)
+if MON_ENABLED:
+    threading.Thread(target=monitor_loop, daemon=True, name="monitor").start()
+
+
+def mqtt_outage_started():
+    if outage["since"] is None:
+        outage["since"] = time.time()
+
+
+def mqtt_outage_ended():
+    """Al volver MQTT: avisa de una caída larga (las cortas, de red, no merecen alerta) y reenvía los avisos pendientes."""
+    since, outage["since"] = outage["since"], None
+    threading.Thread(target=flush_pending_alerts, daemon=True).start()
+    if since and time.time() - since >= MQTT_MIN_S:
+        mins = max(1, round((time.time() - since) / 60))
+        notify_app("system", f"Alerta del sistema: la connexió amb el servidor s'ha perdut durant {mins} min i ja s'ha recuperat.",
+                   f"sys-mqtt-{int(since)}")
+
+
 def on_disconnect(c, userdata, *args):
-    log("Desconectado del broker", args[-2] if len(args) >= 2 else "")   # así un fallo de red ya no es silencioso
+    log("Desconectado del broker", args[-2] if len(args) >= 2 else "")
+    mqtt_outage_started()   # así un fallo de red ya no es silencioso
 
 
 def on_connect_fail(c, userdata, *args):
     log("No se pudo conectar con el broker", CONF.get("host"), CONF.get("port"), "transporte:", CONF.get("transport", "tcp"))
+    mqtt_outage_started()
 
 
 def on_connect(c, userdata, flags, rc, *extra):
@@ -388,6 +691,7 @@ def on_connect(c, userdata, flags, rc, *extra):
     c.subscribe(T_CMD, qos=1)
     publish_status()
     hist_publish()                                     # restituye el historial retenido si el broker lo hubiera perdido
+    mqtt_outage_ended()                                # reenvía avisos pendientes y avisa de una caída larga
 
 
 def handle_cmd(payload: bytes):

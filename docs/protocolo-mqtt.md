@@ -147,6 +147,47 @@ El puente espera este `msg_ack` hasta 5 s. Estados reales del envío: `published
 
 Permisos ACL necesarios: el puente (Pi) escribe en `iaia/<id>/messages`; la cuenta de la app lee `iaia/<id>/messages` y escribe en `iaia/<id>/cmd` (ya lo hacía).
 
+### 4.2 quater. Avisos automàtics en `iaia/<id>/messages` (issue #9)
+
+Reutilizan el mismo topic, la misma confirmación `msg_ack` y el mismo historial. Son compatibles hacia atrás: llevan los campos de un mensaje normal más `category`, y una app antigua los muestra como un mensaje más.
+
+```json
+{"id": "rc-5e0345b0f16c", "type": "alert", "source": "iaia_alert", "category": "reminder", "text": "Recordatori: tens visita al metge.", "ts": 1731930000}
+```
+
+| `category` | Cuándo | Texto de ejemplo | Icono en la app |
+|---|---|---|---|
+| `timer` | Un temporizador caduca (si se cancela, no hay aviso) | «El temporitzador de cinc minuts ha finalitzat.» | ⏰ Temporitzador |
+| `reminder` | Llega la hora de un recordatorio | «Recordatori: tens visita al metge.» / «Tens un recordatori programat per ara.» | 📅 Recordatori |
+| `system` | Error importante del sistema (ver criterios abajo) | «Alerta del sistema: la Raspberry està massa calenta (85 °C).» | ⚠️ Alerta del sistema |
+
+Fiabilidad:
+- El aviso se guarda **siempre primero** en el historial local de la Pi (`kind: "alert"`, `state: "pending"`). Si MQTT está caído se queda `pending`; al reconectar, el historial retenido se republica y los pendientes se reenvían en `messages`. Luego pasa a `published` o `delivered` (la app confirmó con `msg_ack`).
+- El `id` es estable (recordatorio: `rc-<id>`; temporizador: ventana de 90 s; sistema: `sys-<clave>-<hora>`) y el puente recuerda los ya enviados (`~/.local/state/iaia-bridge/avisos-vistos.json`): un reinicio o una reentrega no genera duplicados. La app tampoco repite un `id` que ya muestra.
+- El envío a la app **no bloquea** el aviso local por voz: el temporizador y el recordatorio suenan y hablan aunque no haya Internet o MQTT.
+
+Criterios de las alertas `system` (un hilo ligero dentro del puente, cada 60 s, nada tras arrancar durante 180 s; una alerta por incidencia, un único recordatorio cada 12 h si sigue activa; se rearma tras 3 revisiones buenas):
+
+| Clave | Condición |
+|---|---|
+| `svc-<servicio>` | `ovos-messagebus`, `ovos-skills`, `ovos-listener`, `ovos-audio` o `ovos-phal` inactivo 3 revisiones seguidas (3 min) |
+| `temp` | CPU ≥ 80 °C durante 3 revisiones |
+| `disk` | `/` ≥ 90 % lleno durante 2 revisiones |
+| `stt` / `tts` | ≥ 5 líneas `ERROR` reales de reconocimiento / síntesis de voz en 10 min (no cuenta warnings ni otros errores) |
+| `mqtt` | Al reconectar tras una caída de ≥ 2 min: «la connexió amb el servidor s'ha perdut durant N min i ja s'ha recuperat» |
+
+Si la Pi está completamente apagada no puede avisar: lo detecta la app con el latido de `status` (sin latido en 90 s ⇒ «Inactivo»; el Last Will publica `online:false`).
+
+Bus de OVOS (no pasa por MQTT):
+
+| Mensaje | Sentido | Datos |
+|---|---|---|
+| `iaia.app.notify` | skill → puente | `id`, `category`, `text` |
+| `ovos-skill-alerts.openvoiceos:create_timer` + diálogo `expired_timer` | alerts → puente | el puente los observa; no se modifica `ovos-skill-alerts` |
+| `iaia.monitor.sim`, `iaia.monitor.mqtt_cut` | pruebas | simulaciones controladas (valor falso temporal / corte local de MQTT); no tocan el broker |
+
+Permisos ACL: no hacen falta nuevos (mismos topics `messages` y `history`, ya autorizados).
+
 ### 4.2 ter. `iaia/<id>/history`: historial común (retenido)
 
 Lo publica **solo la Raspberry** (QoS 1, retenido) cada vez que cambia el historial, y de nuevo al reconectar al broker. Todos los familiares vinculados a la misma IAIA (mismo `<id>`) reciben el mismo contenido nada más suscribirse, incluso si tenían la app cerrada. Los últimos 30 mensajes; los de más de 7 días caducan.
@@ -162,7 +203,7 @@ Lo publica **solo la Raspberry** (QoS 1, retenido) cada vez que cambia el histor
 | Campo | Descripción |
 |---|---|
 | `items` | Más nuevo primero, máximo 30 |
-| `kind` | `call` (llamada con respuesta), `say` (solo habla), `voluntary` (mensaje de la persona mayor) |
+| `kind` | `call` (llamada con respuesta), `say` (solo habla), `voluntary` (mensaje de la persona mayor), `alert` (aviso automático; lleva además `category`: `timer`, `reminder` o `system`, y `state`: `pending`, `published` o `delivered`) |
 | `from` | Nombre del familiar que envió el mensaje (vacío en los voluntarios) |
 | `state` | `call`: `received`, `replied`, `noreply`, `failed`. `say`: `received`, `said`, `failed`. `voluntary`: `published` o `delivered` |
 | `reply` | Respuesta transcrita (solo `call`) |

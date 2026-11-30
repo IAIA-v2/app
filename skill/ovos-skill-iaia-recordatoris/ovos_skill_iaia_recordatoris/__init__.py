@@ -39,6 +39,7 @@ from . import parser as P
 TZ = ZoneInfo("Europe/Madrid")
 DB_PATH = os.environ.get("IAIA_RECORDATORIS_DB") or os.path.expanduser("~/.local/share/iaia-recordatoris/recordatoris.json")
 SOUND = os.path.join(os.path.dirname(__file__), "res", "avis.wav")
+SOUND_VOLUME = "0.22"         # volum del so d'avís (només del so, el volum de l'altaveu no es toca); igual que la veu de la Iaia
 MAX_RETARD_S = 2 * 3600            # si l'avís arriba amb més retard (Pi apagada), es dóna per perdut
 KEEP_DAYS = 7                      # els fets/perduts s'esborren del fitxer passats 7 dies
 CHECK_S = 2
@@ -131,15 +132,26 @@ class IaiaRecordatorisSkill(OVOSSkill):
 
     def _avisa(self, it):
         LOG.info("iaia-recordatoris: avís %s", it["id"])
+        self._avisa_app(it)
         self._so()
         try:
             self.speak(P.reminder_sentence(it.get("reason")), wait=True)
         except Exception:
             LOG.exception("iaia-recordatoris: no he pogut dir l'avís %s", it["id"])
 
+    def _avisa_app(self, it):
+        """Avís a la app (historial compartit): només emet un esdeveniment al bus; el pont iaia-bridge fa l'enviament.
+        No bloqueja ni pot fer fallar l'avís per veu; l'id del recordatori evita duplicats."""
+        try:
+            motiu = P.reason_second_person(it.get("reason") or "").strip().rstrip(".")
+            text = "Recordatori: %s." % motiu if motiu else "Tens un recordatori programat per ara."
+            self.bus.emit(Message("iaia.app.notify", {"id": "rc-" + it["id"], "category": "reminder", "text": text}))
+        except Exception:
+            LOG.exception("iaia-recordatoris: no he pogut avisar la app")
+
     def _so(self):
         """So curt, bloquejant: quan acaba el procés, Piper ja pot parlar sense trepitjar-lo."""
-        for cmd in (["pw-play", SOUND], ["aplay", "-q", SOUND]):
+        for cmd in (["pw-play", "--volume", SOUND_VOLUME, SOUND], ["aplay", "-q", SOUND]):
             try:
                 subprocess.run(cmd, timeout=10, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return

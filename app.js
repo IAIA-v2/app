@@ -156,8 +156,9 @@ class Mqtt {
       this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify({ id: j.id, type: 'msg_ack', ts: Math.floor(Date.now() / 1000) }), { qos: 1 });
       const logs = S.logs[id] || [];
       if (logs.some(e => e.mid === j.id)) return;                                        // ya mostrado (reentrega QoS 1)
-      addLog(id, { mid: j.id, text: j.text, t: j.ts ? j.ts * 1000 : Date.now(), state: 'incoming', source: j.source || '' });
-      toast('Missatge de la Iaia: ' + j.text.slice(0, 80));
+      const cat = AVIS[j.category] ? j.category : '';       // avís automàtic (issue #9): temporitzador, recordatori o alerta del sistema
+      addLog(id, { mid: j.id, text: j.text, t: j.ts ? j.ts * 1000 : Date.now(), state: cat ? 'alert' : 'incoming', source: j.source || '', cat });
+      toast(cat ? AVIS[cat][0] + ' ' + j.text.slice(0, 80) : 'Missatge de la Iaia: ' + j.text.slice(0, 80));
       refresh();
     }
   }
@@ -279,23 +280,25 @@ function vHome() {
 }
 
 function stateLabel(st) {
-  return { sending: ['Enviant…', 'wait'], sent: ['Enviat', 'wait'], delivered: ['Rebut', 'wait'], said: ['✓ Dit', 'ok'], spoken: ['Dit', 'wait'], listening: ['👂 Escoltant…', 'wait'], replied: ['💬 Ha respost', 'ok'], incoming: ['💌 De la Iaia', 'ok'], noreply: ['Sense resposta', 'fail'], failed: ['✗ Ha fallat', 'fail'] }[st] || ['', ''];
+  return { sending: ['Enviant…', 'wait'], sent: ['Enviat', 'wait'], delivered: ['Rebut', 'wait'], said: ['✓ Dit', 'ok'], spoken: ['Dit', 'wait'], listening: ['👂 Escoltant…', 'wait'], replied: ['💬 Ha respost', 'ok'], incoming: ['💌 De la Iaia', 'ok'], alert: ['', ''], noreply: ['Sense resposta', 'fail'], failed: ['✗ Ha fallat', 'fail'] }[st] || ['', ''];
 }
+const AVIS = { timer: ['⏰', 'Temporitzador'], reminder: ['📅', 'Recordatori'], system: ['⚠️', 'Alerta del sistema'] };   // avisos automàtics de la Iaia
 const HIST_TTL_MS = 7 * 86400000, HIST_MAX = 30;   // últimos 30 mensajes, caducidad de 7 días
 function histState(h) {
   if (h.kind === 'voluntary') return 'incoming';
+  if (h.kind === 'alert') return 'alert';
   if (h.kind === 'call') return { replied: 'replied', noreply: 'noreply', failed: 'failed' }[h.state] || 'delivered';
   return { said: 'said', failed: 'failed' }[h.state] || 'delivered';
 }
 // Historial del grupo familiar de esta Iaia: el que publica la Pi + lo que este móvil tiene en curso (se unen por id)
 function timeline(id) {
-  const now = Date.now(), by = new Map(), FINAL = ['replied', 'noreply', 'failed', 'said', 'incoming'];
-  (S.hist[id] || []).forEach(h => by.set(h.id, { mid: h.id, text: h.text, t: (h.t || 0) * 1000, state: histState(h), ask: h.kind === 'call', reply: h.reply, err: h.err, source: h.source || '', from: h.from || '' }));
+  const now = Date.now(), by = new Map(), FINAL = ['replied', 'noreply', 'failed', 'said', 'incoming', 'alert'];
+  (S.hist[id] || []).forEach(h => by.set(h.id, { mid: h.id, text: h.text, t: (h.t || 0) * 1000, state: histState(h), ask: h.kind === 'call', reply: h.reply, err: h.err, source: h.source || '', from: h.from || '', cat: h.category || '' }));
   (S.logs[id] || []).forEach(l => { const o = by.get(l.mid); if (!o) by.set(l.mid, l); else if (!FINAL.includes(l.state)) o.state = l.state; });
   return [...by.values()].filter(e => now - e.t < HIST_TTL_MS).sort((a, b) => b.t - a.t).slice(0, HIST_MAX);
 }
 function whoHtml(m) {
-  if (m.source === 'iaia_voluntary') return '';
+  if (m.source === 'iaia_voluntary' || m.source === 'iaia_alert') return '';
   const n = (m.from || '').trim();
   return n ? '👤 ' + esc(n === (S.settings.name || '').trim() ? 'Tu' : n) + ' · ' : '';
 }
@@ -303,7 +306,8 @@ function logHtml(id) {
   const l = timeline(id);
   if (!l.length) return '<p class="hint">Encara no hi ha missatges de la família amb aquesta Iaia.</p>';
   return `<ul class="log">${l.map(m => { const [lab, cls] = stateLabel(m.state);
-    return `<li><div>${m.source === 'iaia_voluntary' ? '<div class="t">Missatge enviat voluntàriament des d\'IAIA</div>' : ''}<div>${m.ask ? '📞 ' : ''}${esc(m.text)}</div><div class="t">${whoHtml(m)}${hhmm(m.t)}${m.err ? ' · ' + esc(m.err) : ''}</div>${m.reply ? `<div class="reply">${esc(m.reply)}</div>` : ''}</div><span class="st ${cls}">${lab}</span></li>`; }).join('')}</ul>`;
+    const av = AVIS[m.cat];
+    return `<li${av ? ` class="avis avis-${m.cat}"` : ''}><div>${m.source === 'iaia_voluntary' ? '<div class="t">Missatge enviat voluntàriament des d\'IAIA</div>' : ''}${av ? `<div class="t av">${av[0]} ${av[1]}</div>` : ''}<div>${m.ask ? '📞 ' : ''}${esc(m.text)}</div><div class="t">${whoHtml(m)}${hhmm(m.t)}${m.err ? ' · ' + esc(m.err) : ''}</div>${m.reply ? `<div class="reply">${esc(m.reply)}</div>` : ''}</div><span class="st ${cls}">${lab}</span></li>`; }).join('')}</ul>`;
 }
 function pingHtml(id) {
   const l = (S.pings[id] || []).slice(0, 5);

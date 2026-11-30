@@ -128,6 +128,16 @@ Si la skill no está instalada, Iaia dice el mensaje igualmente y la app avisa d
 
 Limitaciones conocidas: la respuesta solo llega a la app si está abierta (no se guarda en el broker); y la transcripción es la del STT, con sus errores. Las respuestas son conversaciones privadas de una persona mayor: usa solo cuentas de la familia y el broker con TLS.
 
+## Avisos y alertas automáticas (issue #9)
+
+La Iaia envía sola a la app, y quedan en el historial compartido de todos los familiares con la misma ID:
+
+- **⏰ Temporitzador** cuando acaba (no si se cancela): «El temporitzador de cinc minuts ha finalitzat.»
+- **📅 Recordatori** cuando llega su hora: «Recordatori: tens visita al metge.» (o un aviso genérico si no tiene motivo). Lo emite la skill `ovos-skill-iaia-recordatoris` con el evento `iaia.app.notify`.
+- **⚠️ Alerta del sistema** por errores importantes (servicio de OVOS caído, CPU ≥ 80 °C, disco ≥ 90 %, fallos repetidos de STT/TTS, caída larga de MQTT). Una sola alerta por incidencia.
+
+Si MQTT falla, el aviso se guarda en la Pi y se envía al volver la conexión; el aviso por voz local no depende de ello. Detalle de criterios y formato: `docs/protocolo-mqtt.md`, sección 4.2 quater. Si cambia el puente, `install.sh` lo vuelve a descargar. Todavía no hay notificaciones push con la app cerrada: los avisos se ven al abrirla.
+
 ## Aspecto (Material You)
 
 La interfaz sigue Material 3: colores tonales, formas redondeadas, barra inferior con indicador, botones tonales y modo claro/oscuro. En **Configuració → Aparença** se elige el tema (Sistema, Clar o Fosc) y el color (verd, blau, lila, rosa, taronja, turquesa); se guarda en el móvil.

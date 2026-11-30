@@ -182,3 +182,7 @@ textarea{min-height:112px;resize:vertical}
 .vbar .vint{margin-top:6px;color:var(--m-on-surface-variant);font-style:italic}
 .vbar .vact{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .vbar .rd{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--m-error);margin-right:8px}
+
+/* Avisos automàtics de la Iaia (temporitzador, recordatori, alerta del sistema) */
+.log .t.av{font-weight:500;margin-bottom:2px}
+.log li.avis-system .t.av{color:var(--m-error)}
