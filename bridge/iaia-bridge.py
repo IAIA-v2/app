@@ -278,8 +278,13 @@ def reminders_snapshot():
     out = []
     for i in items:
         try:
-            reason = (speak2(i.get("reason") or "") or "").strip()
-            out.append({"id": i["id"], "when": i["when"], "reason": reason[:200], "state": i["state"], "fired": i.get("fired_at", "")})
+            if i.get("state") == "cancelled":
+                continue
+            raw = i.get("reason") or ""
+            reason = (raw if i.get("src") == "app" else speak2(raw) or "").strip()      # los de voz se muestran en 2.ª persona
+            out.append({"id": i["id"], "when": i["when"], "reason": reason[:200], "state": i["state"], "fired": i.get("fired_at", ""),
+                        "rep": i.get("rep") or {"freq": "once"}, "enabled": i.get("enabled", True), "rev": i.get("rev", 1),
+                        "src": i.get("src", "voice"), "series": i.get("series", ""), "start": i.get("start", i["when"])})
         except Exception:
             continue
     pend = sorted([i for i in out if i["state"] == "pending"], key=lambda i: i["when"])
@@ -802,12 +807,53 @@ def on_connect(c, userdata, flags, rc, *extra):
     mqtt_outage_ended()                                # reenvía avisos pendientes y avisa de una caída larga
 
 
+# ---- Recordatorios desde la app: la skill iaia-recordatoris aplica la operación; aquí solo se reenvía y se confirma ----
+rem_waiters = {}               # opid -> [Event, resultado]
+REM_TIMEOUT_S = 8
+REM_FIELDS = ("op", "rid", "reason", "when_local", "rep", "rev", "enabled", "scope")
+
+
+def _on_rem_result(m):
+    w = rem_waiters.get(str(m.data.get("opid", "")))
+    if w:
+        w[1] = dict(m.data)
+        w[0].set()
+
+
+bus.on("iaia.reminders.op.result", _on_rem_result)
+
+
+def do_rem(cmd):
+    """No caduca por antigüedad (las operaciones pueden venir de una cola guardada mientras la Pi estaba apagada):
+    son idempotentes porque la skill recuerda los opid ya aplicados."""
+    opid = str(cmd.get("id", ""))
+    if not opid or cmd.get("op") not in ("add", "edit", "toggle", "cancel"):
+        return ack(opid, stage="rem", ok=False, error="invalid", msg="Operació no vàlida.")
+    op = {k: cmd[k] for k in REM_FIELDS if k in cmd}
+    op["opid"] = opid
+    ev = threading.Event(); rem_waiters[opid] = [ev, None]
+    try:
+        bus.emit(Message("iaia.reminders.op", op))
+        if not ev.wait(REM_TIMEOUT_S):
+            log("Recordatorio: la skill no respondió", opid)
+            return ack(opid, stage="rem", ok=False, error="no_disponible", msg="La Iaia no pot guardar-ho ara; es tornarà a provar.")
+        res = rem_waiters[opid][1] or {}
+        res.pop("opid", None)
+        log("Recordatorio", cmd.get("op"), cmd.get("rid"), "->", "ok" if res.get("ok") else res.get("error"))
+        ack(opid, stage="rem", **res)
+        hist_publish()                                  # todos los familiares reciben ya la lista actualizada
+    finally:
+        rem_waiters.pop(opid, None)
+
+
 def handle_cmd(payload: bytes):
     try:
         cmd = json.loads(payload)
         mid = cmd["id"]
     except Exception:
         return log("Comando ilegible, ignorado")
+    if cmd.get("type") == "rem":                                   # operaciones de recordatorios desde la app (cola persistente del móvil)
+        return do_rem(cmd)
     if cmd.get("type") == "msg_ack":                               # la app confirma que recibió un mensaje voluntario
         ev = app_waiters.get(str(mid))
         if ev:

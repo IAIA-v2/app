@@ -147,6 +147,12 @@ Desde la ficha de cada Iaia, dos tarjetas abren apartados propios (solo consulta
 
 En pantallas anchas (tablet/PC) la ficha y los apartados usan dos columnas. Sin topics ni permisos MQTT nuevos: ver `docs/protocolo-mqtt.md`, sección 4.2 quinquies. Hay que actualizar también el puente de la Pi (`install.sh`).
 
+## Recordatoris: crear, editar y cancelar desde la app
+
+El botón **+** de «Recordatoris» abre el formulario (motivo opcional, fecha, hora, repetición: *Una sola vegada, Cada dia, Cada setmana, Cada mes, Cada any, Personalitzat* —cada N días/semanas/meses o días de la semana concretos— y fecha final opcional). Cada recordatorio pendiente se puede **editar**, **activar/desactivar** y **cancelar** (con confirmación; en los recurrentes: solo la próxima aparición o toda la repetición), también los creados por voz. Todos los familiares con la misma IAIA ven y gestionan la misma lista.
+
+Funciona con IAIA desconectada: las operaciones se guardan en el móvil, se muestran como «Pendent de sincronització» y se envían al volver; si la fecha ya pasó, se avisa. La Raspberry es la fuente de verdad, sin topics ni permisos MQTT nuevos: ver `docs/protocolo-mqtt.md` sección 4.2 sexies. Hay que actualizar también el puente y la skill de la Pi. Pruebas sin OVOS: `python3 skill/ovos-skill-iaia-recordatoris/test_ops.py`.
+
 ## Aspecto (Material You)
 
 La interfaz sigue Material 3: colores tonales, formas redondeadas, barra inferior con indicador, botones tonales y modo claro/oscuro. En **Configuració → Aparença** se elige el tema (Sistema, Clar o Fosc) y el color (verd, blau, lila, rosa, taronja, turquesa); se guarda en el móvil.

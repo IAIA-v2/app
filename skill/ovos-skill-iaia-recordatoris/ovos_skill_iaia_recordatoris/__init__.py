@@ -15,8 +15,10 @@ Com funciona
     així cada avís se sent UNA sola vegada, encara que es reiniciï la skill just en aquell moment.
   * En avisar: primer sona un so curt (pw-play, un procés que s'acaba abans que Piper comenci a parlar) i després
     Iaia ho diu amb la seva veu catalana.
-  * Si la Pi estava apagada o la skill parada en el moment de l'avís, s'avisa igualment si el retard és de menys de
-    MAX_RETARD_S (2 h); si és més, queda com a «perdut» i no es diu.
+  * Si la Pi estava apagada o la skill parada en el moment de l'avís, NO sona en arrencar si el retard és de més de
+    MAX_RETARD_S (5 min): el puntual queda com a «no realitzat» (missed) i el recurrent salta a la propera aparició.
+  * Recordatoris de l'app (crear/editar/activar/cancel·lar, repeticions): arriben pel pont com a esdeveniments del bus
+    (iaia.reminders.op) i s'apliquen aquí mateix, sobre la mateixa llista (ops.py, recurrence.py): un sol sistema.
   * Només es pregunta el que falta (dia, hora, o matí/tarda si l'hora és ambigua). Mai es pregunta pel motiu.
   * Sense avisos anticipats (decisió del projecte).
 """
@@ -34,13 +36,14 @@ from ovos_utils.log import LOG
 from ovos_workshop.decorators import intent_handler
 from ovos_workshop.skills import OVOSSkill
 
+from . import ops as O
 from . import parser as P
 
 TZ = ZoneInfo("Europe/Madrid")
 DB_PATH = os.environ.get("IAIA_RECORDATORIS_DB") or os.path.expanduser("~/.local/share/iaia-recordatoris/recordatoris.json")
 SOUND = os.path.join(os.path.dirname(__file__), "res", "avis.wav")
 SOUND_VOLUME = "0.22"         # volum del so d'avís (només del so, el volum de l'altaveu no es toca); igual que la veu de la Iaia
-MAX_RETARD_S = 2 * 3600            # si l'avís arriba amb més retard (Pi apagada), es dóna per perdut
+MAX_RETARD_S = 5 * 60              # si l'avís arriba amb més retard (Pi apagada o skill parada), NO sona: queda com a «no realitzat»
 KEEP_DAYS = 7                      # els fets/perduts s'esborren del fitxer passats 7 dies
 CHECK_S = 2
 MAX_ASKS = 2                       # preguntes màximes per cada dada que falta
@@ -54,8 +57,10 @@ class IaiaRecordatorisSkill(OVOSSkill):
     def initialize(self):
         self._lock = threading.RLock()
         self._stop = threading.Event()
+        self.applied = {}                 # operacions de l'app ja aplicades (opid -> resultat): evita duplicats
         self.items = self._load()
         self._prune()
+        self.add_event("iaia.reminders.op", self._on_op)
         self._thread = threading.Thread(target=self._loop, name="iaia-recordatoris", daemon=True)
         self._thread.start()
         LOG.info("iaia-recordatoris: %d pendents (%s)", len([i for i in self.items if i["state"] == "pending"]), DB_PATH)
@@ -69,7 +74,10 @@ class IaiaRecordatorisSkill(OVOSSkill):
         try:
             with open(DB_PATH, encoding="utf-8") as f:
                 d = json.load(f)
-            return d["items"] if isinstance(d, dict) else d
+            if isinstance(d, dict):
+                self.applied = d.get("ops") or {}
+                return d["items"]
+            return d
         except FileNotFoundError:
             return []
         except Exception as e:      # fitxer malmès: es conserva una còpia i es comença net
@@ -84,7 +92,7 @@ class IaiaRecordatorisSkill(OVOSSkill):
         os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(DB_PATH), prefix=".rec-")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"v": 1, "items": self.items}, f, ensure_ascii=False, indent=1)
+            json.dump({"v": 2, "items": self.items, "ops": self.applied}, f, ensure_ascii=False, indent=1)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, DB_PATH)      # escriptura atòmica: o queda el fitxer vell o el nou, mai a mitges
@@ -112,27 +120,28 @@ class IaiaRecordatorisSkill(OVOSSkill):
 
     def _check(self):
         now = now_local()
-        due = []
         with self._lock:
-            changed = False
-            for it in self.items:
-                if it["state"] != "pending":
-                    continue
-                when = dt.datetime.fromisoformat(it["when"])
-                if when > now:
-                    continue
-                if (now - when).total_seconds() > MAX_RETARD_S:
-                    it["state"] = "missed"
-                    LOG.warning("iaia-recordatoris: recordatori perdut (retard massa gran): %s", it["id"])
-                else:
-                    it["state"] = "done"           # primer es marca i es desa, després es parla: mai dos cops
-                    it["fired_at"] = now.isoformat()
-                    due.append(dict(it))
-                changed = True
+            # primer es marca i es desa, després es parla: mai dos avisos. Els vençuts de fa estona (Pi apagada) no sonen.
+            before = [(i["id"], i["state"]) for i in self.items if i["state"] == "pending"]
+            due, changed = O.fire_due(self.items, now, MAX_RETARD_S)
             if changed:
+                for iid, st in before:
+                    it = next((x for x in self.items if x["id"] == iid), None)
+                    if it and it["state"] == "missed":
+                        LOG.warning("iaia-recordatoris: recordatori no realitzat (vençut sense avisar): %s", iid)
                 self._save()
         for it in due:
             self._avisa(it)
+
+    def _on_op(self, message):
+        """Operació de l'app (crear, editar, activar/desactivar, cancel·lar) enviada pel pont: s'aplica sota el pany i es respon."""
+        op = dict(message.data or {})
+        with self._lock:
+            res, changed = O.apply_op(self.items, self.applied, op, now_local())
+            if changed:
+                self._save()
+        LOG.info("iaia-recordatoris: operació %s %s -> %s", op.get("op"), op.get("rid"), "ok" if res.get("ok") else res.get("error"))
+        self.bus.emit(Message("iaia.reminders.op.result", dict(res, opid=op.get("opid", ""))))
 
     def _avisa(self, it):
         LOG.info("iaia-recordatoris: avís %s", it["id"])
@@ -245,8 +254,9 @@ class IaiaRecordatorisSkill(OVOSSkill):
                 break
             res = P.resolve(sp, now_local())
         when = res.when
-        item = {"id": uuid.uuid4().hex[:12], "when": when.isoformat(), "reason": sp.reason, "created": now_local().isoformat(),
-                "state": "pending", "text": text}
+        item = {"id": uuid.uuid4().hex[:12], "when": when.isoformat(), "start": when.isoformat(), "reason": sp.reason,
+                "created": now_local().isoformat(), "state": "pending", "text": text, "rep": {"freq": "once"}, "enabled": True,
+                "rev": 1, "src": "voice"}
         with self._lock:
             self.items.append(item)
             self._save()

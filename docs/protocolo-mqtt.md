@@ -216,6 +216,39 @@ Permisos ACL: no hacen falta nuevos (mismos topics `messages` y `history`, ya au
 
 **Alertas técnicas** (`kind: "alert"`, `category: "system"`): siguen en `items`, pero ya no cuentan en los 30 mensajes (se guardan aparte: hasta 30 durante 30 días) y la app las muestra en «Estat del sistema», no en los mensajes recientes. Los avisos de temporizador y recordatorio siguen en la conversación.
 
+### 4.2 sexies. Gestión de recordatorios desde la app (órdenes `rem`)
+
+**Sin topics ni permisos nuevos:** las órdenes van por `iaia/<id>/cmd` (la app ya escribe) y las confirmaciones por `iaia/<id>/ack` (la Pi ya escribe). La lista confirmada sigue en `history.reminders` (ver 4.2 quinquies), con campos nuevos.
+
+Orden (app → Pi, QoS 1). `id` = identificador único de la operación (`opid`). **No caduca por antigüedad**: viene de una cola guardada en el móvil y es idempotente.
+
+```json
+{"type":"rem","id":"opk3f9a1","op":"add","rid":"a1b2c3d4e5f6","reason":"Visita al metge","when_local":"2026-12-01T10:30",
+ "rep":{"freq":"custom","unit":"weeks","interval":2,"days":[0,4],"until":"2027-03-31"},"ts":1796035000,"from":"Maria"}
+```
+
+| `op` | Campos | Efecto |
+|---|---|---|
+| `add` | `rid`, `reason?`, `when_local`, `rep` | Crea el recordatorio. `when_local` es hora de pared de **Europe/Madrid** (`YYYY-MM-DDTHH:MM`). |
+| `edit` | `rid`, `rev`, `reason?`, `when_local?`, `rep?` | Modifica. Si `rev` no coincide con la de la Pi → `conflicte`. |
+| `toggle` | `rid`, `enabled`, `rev?` | Activa/desactiva temporalmente. |
+| `cancel` | `rid`, `scope` = `all` \| `one` | `all`: cancela todo; `one`: salta solo la próxima aparición de un recurrente. |
+
+`rep`: `{"freq":"once"}`, o `{"freq":"daily|weekly|monthly|yearly","interval":1,"until":"YYYY-MM-DD"|null}`, o `{"freq":"custom","unit":"days|weeks|months","interval":N,"days":[0..6 (lunes=0)],"until":...}`.
+
+Respuesta (Pi → app, en `ack`): `{"id":"<opid>","stage":"rem","ok":true,"rid":"...","item":{...}}` o `{"ok":false,"error":"<código>","msg":"<texto en catalán>"}`. Códigos: `passat` (fecha ya pasada), `invalid`, `no_trobat`, `conflicte`, `ja_executat`, `no_disponible` (la skill no respondió: la app **reintenta**).
+
+Fiabilidad y conflictos:
+- **Raspberry = fuente de verdad.** La app no muestra un recordatorio como confirmado hasta que vuelve en `history.reminders`; mientras tanto lo muestra como «Pendent de sincronització».
+- **Cola persistente en el móvil** (`localStorage`): se envía en orden cuando IAIA está activa (al recibir `status.online`, al reconectar el broker y cada 10 s). Si el móvil se cierra antes de que la Pi vuelva, la operación sigue en cola hasta que se abra la app. Limitación: la cola es del móvil que la creó; los demás familiares ven el cambio cuando la Pi lo confirma.
+- **Sin duplicados:** la Pi guarda los últimos 300 `opid` aplicados y su resultado (dentro de `recordatoris.json`); una operación repetida devuelve el mismo resultado sin volver a aplicarse. Un `add` con un `rid` ya existente no crea otro.
+- **Sin pisarse:** cada recordatorio lleva `rev` (sube con cada cambio). `edit`/`toggle` con `rev` antigua se rechazan con `conflicte` y la app avisa al usuario.
+- Si al recuperar la conexión la fecha ya pasó, la Pi responde `passat` y la app lo muestra en un aviso rojo (no se crea).
+
+Campos nuevos de `history.reminders.items[]`: `rep`, `enabled`, `rev`, `src` (`voice`\|`app`), `series` (id de la serie, en las apariciones realizadas), `start`. Estados: `pending`, `done`, `missed` («No realitzat»); los cancelados no se publican. Bus interno puente↔skill: `iaia.reminders.op` → `iaia.reminders.op.result`.
+
+Comportamiento en la Pi (skill `ovos-skill-iaia-recordatoris`, un solo sistema): al llegar la hora suena el aviso, habla en catalán, avisa a la app y marca como realizado; un recurrente crea un registro «done» de esa aparición y salta a la siguiente (hora de pared de Madrid, también tras los cambios de horario de verano/invierno). Un puntual vencido más de 5 min (Pi apagada) **no suena**: queda `missed`; un recurrente salta a su próxima aparición sin reproducir las pasadas.
+
 ### 4.2 ter. `iaia/<id>/history`: historial común (retenido)
 
 Lo publica **solo la Raspberry** (QoS 1, retenido) cada vez que cambia el historial, y de nuevo al reconectar al broker. Todos los familiares vinculados a la misma IAIA (mismo `<id>`) reciben el mismo contenido nada más suscribirse, incluso si tenían la app cerrada. Los últimos 30 mensajes; los de más de 7 días caducan.

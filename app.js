@@ -55,6 +55,9 @@ const S = {
   settings: Object.assign({ mode: 'demo', url: '', user: '', pass: '', prefix: 'iaia', sound: true, name: '' }, store.load('settings', {})),
   sys: store.load('sys', {}),                         // {id: telemetria de la Pi (temp, ram, disc, serveis); ultimes dades conegudes}
   rem: store.load('rem', {}),                         // {id: {upd, items}} recordatoris reals de la Pi (nomes consulta)
+  remq: store.load('remq', {}),                       // {id: [operacions de recordatoris pendents de sincronitzar]} (cua persistent al mòbil)
+  remfail: store.load('remfail', {}),                 // {id: [{opid, text, msg}]} operacions que la Iaia ha rebutjat (es mostren fins que l'usuari les tanca)
+  remui: null, remdlg: null,                          // formulari obert / diàleg de confirmació (no es desen)
   status: {},                                         // {id: {online, ts}}
   pings: {},                                          // {id: [{t, ms, ok, bus, ver, err}]} (solo en memoria)
   conn: { kind: 'demo', msg: '' },
@@ -136,7 +139,7 @@ class Mqtt {
     try { await loadMqttLib(); } catch (e) { setConn('err', e.message); return; }
     this.c = window.mqtt.connect(s.url, { username: s.user || undefined, password: s.pass || undefined,
       clientId: 'iaia-pwa-' + uid(), reconnectPeriod: 3000, connectTimeout: 8000, clean: true });
-    this.c.on('connect', () => { this.connected = true; setConn('ok'); S.devices.forEach(d => this.watch(d.id)); });
+    this.c.on('connect', () => { this.connected = true; setConn('ok'); S.devices.forEach(d => this.watch(d.id)); setTimeout(remFlushAll, 1500); });
     this.c.on('close', () => { this.connected = false; setConn('off', 'Sense connexió amb el broker'); });
     this.c.on('error', e => setConn('err', e.message || 'Error de connexió'));
     this.c.on('message', (topic, payload) => this.onMsg(topic, payload));
@@ -151,6 +154,7 @@ class Mqtt {
       const o = { online: !!j.online, ts: j.ts ? j.ts * 1000 : Date.now() };
       if (j.sys && typeof j.sys === 'object') { S.sys[id] = j.sys; store.save('sys', S.sys); }   // el «offline» del Last Will no porta dades: es conserven les últimes
       setStatus(id, o);
+      if (o.online) remFlush(id);
     }
     if (kind === 'ack' && this.pending.has(j.id)) this.pending.get(j.id)(j);
     if (kind === 'history' && Array.isArray(j.items)) {        // historial común (retenido): lo ven todos los familiares con esta Iaia
@@ -170,6 +174,14 @@ class Mqtt {
       toast(cat ? AVIS[cat][0] + ' ' + j.text.slice(0, 80) : 'Missatge de la Iaia: ' + j.text.slice(0, 80));
       refresh();
     }
+  }
+  remSend(id, op) {   // envia una operació de recordatoris i espera la confirmació de la Iaia (ack stage «rem»)
+    if (!this.connected) return Promise.reject(new Error('offline'));
+    return new Promise((res, rej) => {
+      const to = setTimeout(() => { this.pending.delete(op.id); rej(new Error('timeout')); }, 12000);
+      this.pending.set(op.id, j => { if (j.stage !== 'rem') return; clearTimeout(to); this.pending.delete(op.id); res(j); });
+      this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify(Object.assign({}, op, { type: 'rem', ts: Math.floor(Date.now() / 1000), from: S.settings.name || '' })), { qos: 1 });
+    });
   }
   async pair(code) {
     if (!CODE_RE.test(code)) throw new Error('El codi no és vàlid. Té el format IAIA-XXXX-XXXX.');
@@ -377,12 +389,15 @@ function sysLevels(sy) {
   return L;
 }
 const sysFresh = id => { const sy = S.sys[id]; return !!(sy && isOnline(id) && Date.now() - sy.ts * 1000 < STALE_MS * 2); };
-function dtCa(iso) {
+const MAD = { timeZone: 'Europe/Madrid' };
+const madDay = d => d.toLocaleDateString('sv-SE', MAD);
+const dayName = (d, dp) => { const t = madDay(new Date()), m = madDay(new Date(Date.now() + 86400000)); const n = dp === t ? 'Avui' : dp === m ? 'Demà' : d.toLocaleDateString('ca', { weekday: 'long', day: 'numeric', month: 'long' }); return n.charAt(0).toUpperCase() + n.slice(1); };
+function dtCa(iso) {   // sempre a l'hora de Madrid, que és la de la Iaia
   const d = new Date(iso); if (isNaN(d)) return '';
-  const same = d.toDateString() === new Date().toDateString(), tom = d.toDateString() === new Date(Date.now() + 86400000).toDateString();
-  const day = same ? 'Avui' : tom ? 'Demà' : d.toLocaleDateString('ca', { weekday: 'long', day: 'numeric', month: 'long' });
-  return day.charAt(0).toUpperCase() + day.slice(1) + ' · ' + d.toLocaleTimeString('ca', { hour: '2-digit', minute: '2-digit' });
+  return dayName(d, madDay(d)) + ' · ' + d.toLocaleTimeString('ca', Object.assign({ hour: '2-digit', minute: '2-digit' }, MAD));
 }
+const dtLocalCa = ls => { const [dp, tp] = ls.split('T'); return dayName(new Date(dp + 'T12:00:00'), dp) + ' · ' + tp; };   // «YYYY-MM-DDTHH:MM», ja en hora de Madrid
+const nowMad = () => new Date().toLocaleString('sv-SE', MAD).replace(' ', 'T').slice(0, 16);   // «YYYY-MM-DDTHH:MM» ara a Madrid
 function tilesHtml(id) {
   const sy = S.sys[id], L = sysLevels(sy), w = L ? worst(Object.values(L)) : null, fresh = sysFresh(id);
   const sline = !sy ? 'Encara sense dades' : (typeof sy.temp === 'number' ? sy.temp.toFixed(0) + ' °C · ' : '') + (w === 'ok' ? 'tot correcte' : w === 'warn' ? 'cal vigilar-ho' : 'hi ha errors') + (fresh ? '' : ' · no actualitzat');
@@ -418,19 +433,115 @@ function vSys(d) {
     <p class="hint upd">Última actualització: <b>${esc(new Date(sy.ts * 1000).toLocaleString('ca', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</b> (${esc(ago(sy.ts * 1000))})${sy.up ? ' · encesa fa ' + esc(fmtUp(sy.up)) : ''}${fresh ? ' · s’actualitza sola cada 30 s' : ''}</p>
     <div class="twocol"><div>${svc}</div><div>${alerts}</div></div>`;
 }
+/* ---------- Recordatoris: gestió completa (crear, editar, activar/desactivar, cancel·lar) ----------
+   Les operacions es posen a una cua persistent del mòbil i s'envien a la Iaia (cmd {type:'rem'}). Un recordatori no
+   surt com a confirmat fins que la Iaia el desa i la llista confirmada torna per MQTT: mentrestant diu «Pendent de sincronització». */
+const REPS = [['once', 'Una sola vegada'], ['daily', 'Cada dia'], ['weekly', 'Cada setmana'], ['monthly', 'Cada mes'], ['yearly', 'Cada any'], ['custom', 'Personalitzat']];
+const DAYS = ['dl', 'dt', 'dc', 'dj', 'dv', 'ds', 'dg'];
+const REP_NOUN = { days: ['dia', 'dies'], weeks: ['setmana', 'setmanes'], months: ['mes', 'mesos'] };
+function repText(r) {
+  r = r || { freq: 'once' }; const f = r.freq || 'once', n = r.interval || 1;
+  let s;
+  if (f === 'once') return 'Una sola vegada';
+  if (f === 'custom') { const u = REP_NOUN[r.unit || 'days']; s = n === 1 ? 'Cada ' + u[0] : `Cada ${n} ${u[1]}`; if (r.unit === 'weeks' && r.days && r.days.length) s += ' (' + r.days.map(d => DAYS[d]).join(', ') + ')'; }
+  else { const u = { daily: ['dia', 'dies'], weekly: ['setmana', 'setmanes'], monthly: ['mes', 'mesos'], yearly: ['any', 'anys'] }[f] || ['dia', 'dies']; s = n === 1 ? 'Cada ' + u[0] : `Cada ${n} ${u[1]}`; }
+  if (r.until) { const [y, m, d] = r.until.split('-'); s += ` · fins al ${d}/${m}/${y}`; }
+  return s;
+}
+const opid = () => 'op' + Date.now().toString(36) + uid();
+const saveRemq = () => { store.save('remq', S.remq); store.save('remfail', S.remfail); };
+function remEnqueue(id, op, label) { (S.remq[id] = S.remq[id] || []).push(Object.assign({ id: opid(), label: label || '' }, op)); saveRemq(); refresh(); remFlush(id); }
+const remBusy = {};
+async function remFlush(id) {
+  if (remBusy[id]) return; remBusy[id] = true;
+  try {
+    while ((S.remq[id] || []).length && isOnline(id) && S.tr && S.tr.remSend) {
+      const op = S.remq[id][0]; let j;
+      try { j = await S.tr.remSend(id, op); } catch { break; }       // sense connexió o sense resposta: es queda a la cua
+      if (!j.ok && j.error === 'no_disponible') break;               // la Iaia no pot desar-ho ara: es tornarà a provar
+      S.remq[id].shift();
+      if (!j.ok) (S.remfail[id] = S.remfail[id] || []).push({ opid: op.id, text: op.label || '', msg: j.msg || 'La Iaia no ha pogut fer el canvi.', code: j.error });
+      saveRemq(); refresh();
+    }
+  } finally { remBusy[id] = false; }
+}
+const remFlushAll = () => S.devices.forEach(d => remFlush(d.id));
+setInterval(remFlushAll, 10000);
+function formFrom(it) {
+  const f = { reason: '', date: '', time: '09:00', freq: 'once', interval: 1, unit: 'days', days: [], hasEnd: false, until: '' };
+  if (it) {
+    const st = (it.start || it.when || '').slice(0, 16), r = it.rep || { freq: 'once' };
+    Object.assign(f, { reason: it.reason || '', date: st.slice(0, 10), time: st.slice(11, 16), freq: r.freq || 'once', interval: r.interval || 1, unit: r.unit || 'days', days: (r.days || []).slice(), hasEnd: !!r.until, until: r.until || '' });
+  } else { const n = nowMad(); f.date = n.slice(0, 10); }
+  return f;
+}
+function repFrom(f) {
+  if (f.freq === 'once') return { freq: 'once' };
+  const r = { freq: f.freq, interval: f.freq === 'custom' ? f.interval : 1, until: f.hasEnd && f.until ? f.until : null };
+  if (f.freq === 'custom') { r.unit = f.unit; if (f.unit === 'weeks') r.days = f.days.slice().sort(); }
+  return r;
+}
+function remFormHtml(id) {
+  const u = S.remui, f = u.f, ed = u.mode === 'edit';
+  const opt = (v, t, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${t}</option>`;
+  return `<form class="panel remform" data-rem="form" autocomplete="off" onsubmit="return false">
+    <h2 style="margin:0 0 8px">${ed ? 'Edita el recordatori' : 'Nou recordatori'}</h2>
+    <label for="rf-reason" style="margin-top:6px">Motiu (opcional)</label>
+    <input type="text" id="rf-reason" data-rf="reason" maxlength="200" value="${esc(f.reason)}" placeholder="Per exemple: Visita al metge">
+    <div class="two"><div><label for="rf-date">Data d’inici</label><input type="date" id="rf-date" data-rf="date" value="${esc(f.date)}" min="${esc(nowMad().slice(0, 10))}"></div>
+      <div><label for="rf-time">Hora</label><input type="time" id="rf-time" data-rf="time" value="${esc(f.time)}"></div></div>
+    <label for="rf-freq">Repetició</label>
+    <select id="rf-freq" data-rf="freq">${REPS.map(([v, t]) => opt(v, t, f.freq)).join('')}</select>
+    ${f.freq === 'custom' ? `<div class="two"><div><label for="rf-int">Cada</label><input type="number" id="rf-int" data-rf="interval" min="1" max="365" inputmode="numeric" value="${esc(f.interval)}"></div>
+      <div><label for="rf-unit">&nbsp;</label><select id="rf-unit" data-rf="unit">${opt('days', 'dies', f.unit)}${opt('weeks', 'setmanes', f.unit)}${opt('months', 'mesos', f.unit)}</select></div></div>
+      ${f.unit === 'weeks' ? `<label>Dies de la setmana <span class="hint" style="margin:0">(si no en tries cap, el de la data d’inici)</span></label><div class="chips" role="group" aria-label="Dies de la setmana">${DAYS.map((d, i) => `<button type="button" class="chip daychip ${f.days.includes(i) ? 'on' : ''}" data-act="rday" data-d="${i}" aria-pressed="${f.days.includes(i)}">${d}</button>`).join('')}</div>` : ''}` : ''}
+    ${f.freq !== 'once' ? `<label>Final de la repetició</label><div class="seg" role="group"><button type="button" data-act="rend" data-v="0" class="${f.hasEnd ? '' : 'act'}">Sense final</button><button type="button" data-act="rend" data-v="1" class="${f.hasEnd ? 'act' : ''}">Fins al dia</button></div>
+      ${f.hasEnd ? `<label for="rf-until">Última data</label><input type="date" id="rf-until" data-rf="until" value="${esc(f.until)}" min="${esc(f.date)}">` : ''}` : ''}
+    ${u.err ? `<p class="formerr" role="alert">${esc(u.err)}</p>` : ''}
+    <div class="formbtns"><button type="button" class="btn" data-act="remsave">Desa el recordatori</button><button type="button" class="btn ghost" data-act="remformno">Cancel·la</button></div>
+    <p class="hint" style="margin-top:10px">Hora de Madrid. ${S.remui.offline ? '' : ''}Si la Iaia està desconnectada, es desarà al mòbil i s’enviarà quan torni a connectar-se.</p></form>`;
+}
+function remDlgHtml(id) {
+  const g = S.remdlg, it = ((S.rem[id] || {}).items || []).find(i => i.id === g.rid); if (!it) return '';
+  const rec = it.rep && it.rep.freq && it.rep.freq !== 'once', name = it.reason ? `«${esc(it.reason)}»` : 'sense motiu';
+  return `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="dlgt"><div class="dlg">
+    <h3 id="dlgt">Cancel·lar el recordatori</h3>
+    <p>${rec ? `Aquest recordatori ${name} es repeteix (${esc(repText(it.rep))}). Què vols cancel·lar?` : `Segur que vols cancel·lar definitivament el recordatori ${name} del ${esc(dtCa(it.when))}?`}</p>
+    <div class="dlgbtns">${rec ? `<button class="btn" data-act="remdlgok" data-scope="one">Només la propera aparició</button><button class="btn danger" data-act="remdlgok" data-scope="all">Tota la repetició</button>` : `<button class="btn danger" data-act="remdlgok" data-scope="all">Sí, cancel·la’l</button>`}<button class="btn ghost" data-act="remdlgno">Enrere</button></div></div></div>`;
+}
+function remItemHtml(i, id, q) {
+  const mine = q.filter(o => o.rid === i.id), sync = mine.length > 0, off = i.enabled === false;
+  const rep = repText(i.rep), recurrent = i.rep && i.rep.freq && i.rep.freq !== 'once';
+  const badges = `${off ? '<span class="bdg off">⏸ Desactivat</span>' : ''}${sync ? '<span class="bdg sync">↻ Pendent de sincronització</span>' : ''}`;
+  return `<li class="remit ${off ? 'is-off' : ''}"><div class="remtop"><div><div class="t av">${esc(dtCa(i.when))}${recurrent ? ' · ↻' : ''}</div>
+    <div>${i.reason ? esc(i.reason.charAt(0).toUpperCase() + i.reason.slice(1)) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div>
+    <div class="t">${esc(rep)}</div>${badges ? `<div class="bdgs">${badges}</div>` : ''}</div></div>
+    <div class="remact"><label class="sw2"><input type="checkbox" class="tog" data-act="remtoggle" data-rid="${esc(i.id)}" ${off ? '' : 'checked'} ${sync ? 'disabled' : ''} aria-label="Activat"><span>Activat</span></label>
+      <button class="btn small ghost" data-act="remedit" data-rid="${esc(i.id)}" ${sync ? 'disabled' : ''}>Edita</button>
+      <button class="btn small danger" data-act="remcancel" data-rid="${esc(i.id)}" ${sync ? 'disabled' : ''}>Cancel·la</button></div></li>`;
+}
 function vRem(d) {
-  const rm = S.rem[d.id], o = isOnline(d.id);
+  const rm = S.rem[d.id], o = isOnline(d.id), q = S.remq[d.id] || [], fails = S.remfail[d.id] || [];
   const back = `<a class="back" href="#d-${esc(d.id)}">‹ ${esc(d.name)}</a>`;
-  const head = `<header class="top"><div><h1>Recordatoris</h1><p class="sub">${esc(d.name)} · només consulta</p></div><span class="pill ${o ? 'on' : 'off'}"><i class="dot"></i>${o ? 'Actiu' : 'Inactiu'}</span></header>`;
-  if (!rm) return `${back}${head}<div class="empty"><div class="big">📅</div><p>Encara no hi ha dades d’aquesta Iaia. Apareixeran quan estigui connectada.</p></div>`;
-  const pend = rm.items.filter(i => i.state === 'pending').sort((a, b) => a.when.localeCompare(b.when));
-  const done = rm.items.filter(i => i.state !== 'pending').sort((a, b) => b.when.localeCompare(a.when));
-  const li = (i, st) => `<li><div><div class="t av">${esc(dtCa(i.when))}</div><div>${i.reason ? esc(i.reason.charAt(0).toUpperCase() + i.reason.slice(1)) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div></div>${st}</li>`;
-  return `${back}${head}
-    ${o ? '' : `<div class="stale">⚠ La Iaia està desconnectada: es mostra l’última llista coneguda (${esc(ago(rm.upd * 1000))}).</div>`}
-    <div class="twocol"><div><h2>Pendents <span class="cnt">${pend.length}</span></h2><div class="panel">${pend.length ? `<ul class="log">${pend.map(i => li(i, '<span class="st wait">⏳ Pendent</span>')).join('')}</ul>` : '<p class="hint" style="margin:0">No hi ha recordatoris pendents</p>'}</div></div>
-    <div><h2>Realitzats <span class="cnt">${done.length}</span></h2><div class="panel">${done.length ? `<ul class="log">${done.map(i => li(i, i.state === 'done' ? '<span class="st ok">✓ Fet</span>' : '<span class="st fail">No avisat</span>')).join('')}</ul>` : '<p class="hint" style="margin:0">Encara no se n’ha executat cap.</p>'}</div></div></div>
-    <p class="hint">Llista real guardada a la Raspberry; la veuen igual tots els familiars. Per crear-ne un, digues-li a la Iaia: «Recorda’m demà a les deu…».</p>`;
+  const head = `<header class="top"><div><h1>Recordatoris</h1><p class="sub">${esc(d.name)}</p></div><div class="topact"><span class="pill ${o ? 'on' : 'off'}"><i class="dot"></i>${o ? 'Actiu' : 'Inactiu'}</span><button class="plus" data-act="remnew" aria-label="Nou recordatori" title="Nou recordatori"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div></header>`;
+  const failH = fails.length ? `<div class="stale">${fails.map(f => `<div class="failrow"><span>✕ ${f.text ? `<b>${esc(f.text)}</b>: ` : ''}${esc(f.msg)}</span><button class="chip" data-act="remdismiss" data-opid="${esc(f.opid)}" aria-label="Tanca l’avís">×</button></div>`).join('')}</div>` : '';
+  const offline = o ? '' : `<div class="stale">⚠ La Iaia està desconnectada${rm ? ` (última llista ${esc(ago(rm.upd * 1000))})` : ''}. Pots crear, editar o cancel·lar: els canvis es guarden al mòbil i s’envien quan torni a connectar-se.</div>`;
+  const form = S.remui ? remFormHtml(d.id) : '';
+  const dlg = S.remdlg ? remDlgHtml(d.id) : '';
+  const items = rm ? rm.items : [];
+  const pend = items.filter(i => i.state === 'pending').sort((a, b) => a.when.localeCompare(b.when));
+  const done = items.filter(i => i.state !== 'pending').sort((a, b) => b.when.localeCompare(a.when));
+  const adds = q.filter(x => x.op === 'add');
+  const addLi = adds.map(x => `<li class="remit"><div class="remtop"><div><div class="t av">${esc(dtLocalCa(x.when_local))}${x.rep && x.rep.freq !== 'once' ? ' · ↻' : ''}</div><div>${x.reason ? esc(x.reason) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div><div class="t">${esc(repText(x.rep))}</div><div class="bdgs"><span class="bdg sync">↻ Pendent de sincronització</span></div></div></div>
+    <div class="remact"><button class="btn small ghost" data-act="remdiscard" data-opid="${esc(x.id)}">Descarta</button></div></li>`).join('');
+  const total = pend.length + adds.length;
+  const none = '<p class="hint" style="margin:0">No hi ha recordatoris pendents</p>';
+  const stateLbl = i => i.state === 'done' ? '<span class="st ok">✓ Fet</span>' : i.state === 'missed' ? '<span class="st fail">No realitzat</span>' : '<span class="st wait">Acabat</span>';
+  const doneLi = i => `<li><div><div class="t av">${esc(dtCa(i.when))}</div><div>${i.reason ? esc(i.reason.charAt(0).toUpperCase() + i.reason.slice(1)) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div></div>${stateLbl(i)}</li>`;
+  return `${back}${head}${failH}${offline}${form}
+    <div class="twocol"><div><h2>Pendents <span class="cnt">${total}</span></h2><div class="panel">${total ? `<ul class="log">${addLi}${pend.map(i => remItemHtml(i, d.id, q)).join('')}</ul>` : none}</div></div>
+    <div><h2>Realitzats <span class="cnt">${done.length}</span></h2><div class="panel">${done.length ? `<ul class="log">${done.map(doneLi).join('')}</ul>` : '<p class="hint" style="margin:0">Encara no se n’ha executat cap.</p>'}</div></div></div>
+    <p class="hint">Llista real guardada a la Raspberry; la veuen i la poden gestionar tots els familiars. També pots dir-li a la Iaia: «Recorda’m demà a les deu…».</p>${dlg}`;
 }
 
 function vAdd() {
@@ -518,7 +629,8 @@ function refresh() {   // actualizaciones en vivo sin tocar lo que el usuario es
     const hint = $('#sendhint'); if (hint) hint.textContent = o ? '' : 'Inactiva: no es pot enviar fins que torni a connectar-se.';
     return;
   }
-  render(true);   // vistes «Estat del sistema» i «Recordatoris»: no tenen camps d'escriptura
+  if (h.startsWith('r-') && (S.remui || S.remdlg)) return;   // no es repinta el formulari mentre s'està escrivint
+  render(true);
 }
 setInterval(() => { if (/^[sr]-/.test(hash())) refresh(); }, 15000);   // «fa X min» al dia
 
@@ -684,6 +796,29 @@ function finishPair(id) {
   render();
 }
 const actions = {
+  remnew() { S.remui = { mode: 'new', f: formFrom(null), err: '' }; render(true); setTimeout(() => { const e = $('#rf-reason'); if (e) e.focus(); }, 50); },
+  remedit(el) { const id = hash().slice(2), it = ((S.rem[id] || {}).items || []).find(i => i.id === el.dataset.rid); if (!it) return; S.remui = { mode: 'edit', rid: it.id, rev: it.rev, f: formFrom(it), err: '' }; render(true); },
+  remformno() { S.remui = null; render(true); },
+  rday(el) { const f = S.remui.f, d = +el.dataset.d; f.days = f.days.includes(d) ? f.days.filter(x => x !== d) : f.days.concat(d); render(true); },
+  rend(el) { S.remui.f.hasEnd = el.dataset.v === '1'; if (!S.remui.f.hasEnd) S.remui.f.until = ''; render(true); },
+  remsave() {
+    const id = hash().slice(2), u = S.remui, f = u.f; u.err = '';
+    if (!f.date || !f.time) u.err = 'Escull la data i l’hora.';
+    else if (f.freq === 'once' && (f.date + 'T' + f.time) <= nowMad()) u.err = 'La data i l’hora ja han passat.';
+    else if (f.freq === 'custom' && !(f.interval >= 1 && f.interval <= 365)) u.err = 'La repetició ha de ser d’entre 1 i 365.';
+    else if (f.freq !== 'once' && f.hasEnd && !f.until) u.err = 'Escull la data en què acaba la repetició o tria «Sense final».';
+    else if (f.freq !== 'once' && f.hasEnd && f.until < f.date) u.err = 'La data final no pot ser anterior a l’inici.';
+    if (u.err) return render(true);
+    const op = { op: u.mode === 'edit' ? 'edit' : 'add', rid: u.mode === 'edit' ? u.rid : uid() + uid(), reason: f.reason.trim(), when_local: f.date + 'T' + f.time, rep: repFrom(f) };
+    if (u.mode === 'edit') op.rev = u.rev;
+    S.remui = null; remEnqueue(id, op, f.reason.trim() || 'Recordatori'); toast(isOnline(id) ? 'Enviant a la Iaia…' : 'Desat al mòbil: s’enviarà quan la Iaia estigui connectada.');
+  },
+  remtoggle(el) { const id = hash().slice(2); const it = ((S.rem[id] || {}).items || []).find(i => i.id === el.dataset.rid); remEnqueue(id, { op: 'toggle', rid: el.dataset.rid, enabled: el.checked, rev: it && it.rev }, it && it.reason); },
+  remcancel(el) { S.remdlg = { rid: el.dataset.rid }; render(true); },
+  remdlgno() { S.remdlg = null; render(true); },
+  remdlgok(el) { const id = hash().slice(2), rid = S.remdlg.rid, it = ((S.rem[id] || {}).items || []).find(i => i.id === rid); S.remdlg = null; remEnqueue(id, { op: 'cancel', rid, scope: el.dataset.scope }, it && it.reason); },
+  remdismiss(el) { const id = hash().slice(2); S.remfail[id] = (S.remfail[id] || []).filter(f => f.opid !== el.dataset.opid); saveRemq(); render(true); },
+  remdiscard(el) { const id = hash().slice(2); S.remq[id] = (S.remq[id] || []).filter(o => o.id !== el.dataset.opid); saveRemq(); render(true); },
   hideinstall() { store.save('hideInstall', true); render(); },
   async install() { if (deferredInstall) { deferredInstall.prompt(); deferredInstall = null; render(); } },
   preset(el) { const ta = $('#msg'); ta.value = el.dataset.t; $('#cnt').textContent = ta.value.length + '/300'; },
@@ -742,6 +877,14 @@ const actions = {
     location.hash = 'inicio'; location.reload();
   }
 };
+app.addEventListener('input', e => {   // formulari de recordatoris: el que s'escriu es guarda a l'estat (sense repintar)
+  const el = e.target.closest('[data-rf]'); if (!el || !S.remui) return; const k = el.dataset.rf;
+  S.remui.f[k] = k === 'interval' ? parseInt(el.value, 10) || 0 : el.value;
+});
+app.addEventListener('change', e => {   // els camps que canvien quins altres es veuen sí que repinten
+  const el = e.target.closest('[data-rf]'); if (!el || !S.remui) return; const k = el.dataset.rf;
+  if (k === 'freq' || k === 'unit') { S.remui.f[k] = el.value; render(true); }
+});
 app.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el && el.type !== 'checkbox' && actions[el.dataset.act]) actions[el.dataset.act](el); });
 app.addEventListener('change', e => { const el = e.target.closest('[data-act]'); if (el && el.type === 'checkbox' && actions[el.dataset.act]) actions[el.dataset.act](el); });
 app.addEventListener('input', e => {
