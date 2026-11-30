@@ -34,7 +34,7 @@ import time
 import paho.mqtt.client as mqtt
 from ovos_bus_client import Message, MessageBusClient
 
-VERSION = "0.1"
+VERSION = "0.2"
 CONF_PATH = os.path.expanduser(os.environ.get("IAIA_BRIDGE_CONF", "~/.config/iaia-bridge.json"))
 HEARTBEAT_S = 30
 MAX_CHARS = 300
@@ -194,8 +194,97 @@ client.reconnect_delay_set(min_delay=1, max_delay=int(CONF.get("reconnect_max_s"
 client.will_set(T_STATUS, json.dumps({"online": False, "ts": int(time.time())}), qos=1, retain=True)
 
 
+# ---- Telemetría de la Pi (apartado «Estat del sistema» de la app) ----
+# Va dentro del latido (status, retenido, cada 30 s) y no pasa nunca por el historial de mensajes.
+SYS_SERVICES = ("ovos-messagebus", "ovos-skills", "ovos-listener", "ovos-audio", "ovos-phal")
+last_sys = {}
+
+
+def _svc_state(name):
+    try:
+        import subprocess
+        r = subprocess.run(["systemctl", "--user", "is-active", name], capture_output=True, text=True, timeout=5)
+        return r.stdout.strip() == "active"
+    except Exception:
+        return None
+
+
+def sys_snapshot():
+    snap = {"ts": int(time.time())}
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            snap["temp"] = round(int(f.read().strip()) / 1000.0, 1)
+    except Exception:
+        pass
+    try:
+        mem = {}
+        with open("/proc/meminfo") as f:
+            for ln in f:
+                k, v = ln.split(":", 1)
+                mem[k] = int(v.split()[0]) * 1024
+        snap["ram"] = {"total": mem["MemTotal"], "used": mem["MemTotal"] - mem["MemAvailable"]}
+    except Exception:
+        pass
+    try:
+        st = os.statvfs("/")
+        total = st.f_blocks * st.f_frsize
+        snap["disk"] = {"total": total, "used": total - st.f_bavail * st.f_frsize}
+    except Exception:
+        pass
+    try:
+        with open("/proc/uptime") as f:
+            snap["up"] = int(float(f.read().split()[0]))
+    except Exception:
+        pass
+    snap["svc"] = {n: _svc_state(n) for n in SYS_SERVICES}
+    return snap
+
+
 def publish_status():
-    client.publish(T_STATUS, json.dumps({"online": bus_ok(), "ts": int(time.time()), "ver": VERSION}), qos=1, retain=True)
+    global last_sys
+    try:
+        last_sys = sys_snapshot()
+    except Exception as e:
+        log("Telemetría: error", e)
+    payload = {"online": bus_ok(), "ts": int(time.time()), "ver": VERSION}
+    if last_sys:
+        payload["sys"] = last_sys
+    client.publish(T_STATUS, json.dumps(payload), qos=1, retain=True)
+
+
+# ---- Recordatorios reales de la Pi (apartado «Recordatoris» de la app, solo consulta) ----
+REM_PATH = os.path.expanduser("~/.local/share/iaia-recordatoris/recordatoris.json")
+REM_KEEP_DONE = 20
+rem_mtime = 0
+
+
+def reminders_snapshot():
+    """Lista tal como está en el almacén de la skill (no se deduce del historial). Pendientes y últimos realizados."""
+    try:
+        with open(REM_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        items = d["items"] if isinstance(d, dict) else d
+        upd = int(os.path.getmtime(REM_PATH))
+    except FileNotFoundError:
+        return {"upd": int(time.time()), "items": []}
+    except Exception as e:
+        log("Recordatorios ilegibles:", e)
+        return None
+    try:
+        from ovos_skill_iaia_recordatoris import parser as P
+        speak2 = P.reason_second_person
+    except Exception:
+        speak2 = lambda t: t
+    out = []
+    for i in items:
+        try:
+            reason = (speak2(i.get("reason") or "") or "").strip()
+            out.append({"id": i["id"], "when": i["when"], "reason": reason[:200], "state": i["state"], "fired": i.get("fired_at", "")})
+        except Exception:
+            continue
+    pend = sorted([i for i in out if i["state"] == "pending"], key=lambda i: i["when"])
+    done = sorted([i for i in out if i["state"] != "pending"], key=lambda i: i["when"], reverse=True)[:REM_KEEP_DONE]
+    return {"upd": upd, "items": pend + done}
 
 
 def ack(mid, **kw):
@@ -210,10 +299,20 @@ hist_lock = threading.Lock()
 hist_items = []           # más nuevo primero: {id, kind: call|say|voluntary, text, t, from, state, reply, source, err}
 
 
+SYS_ALERT_TTL_S = 30 * 24 * 3600     # las alertas técnicas se ven en «Estat del sistema» y no ocupan sitio de los 30 mensajes
+SYS_ALERT_MAX = 30
+
+
+def _is_sys_alert(i):
+    return i.get("kind") == "alert" and i.get("category") == "system"
+
+
 def _hist_prune_locked():
-    limit = time.time() - HISTORY_TTL_S
+    now = time.time()
     n0 = len(hist_items)
-    hist_items[:] = [i for i in hist_items if i.get("t", 0) >= limit][:HISTORY_MAX]
+    reg = [i for i in hist_items if not _is_sys_alert(i) and i.get("t", 0) >= now - HISTORY_TTL_S][:HISTORY_MAX]
+    sy = [i for i in hist_items if _is_sys_alert(i) and i.get("t", 0) >= now - SYS_ALERT_TTL_S][:SYS_ALERT_MAX]
+    hist_items[:] = sorted(reg + sy, key=lambda i: i.get("t", 0), reverse=True)
     return len(hist_items) != n0
 
 
@@ -247,8 +346,13 @@ def hist_publish():
         return
     with hist_lock:
         _hist_prune_locked()
-        payload = json.dumps({"v": 1, "ts": int(time.time()), "items": hist_items}, ensure_ascii=False)
-    client.publish(T_HISTORY, payload, qos=1, retain=True)
+        body = {"v": 1, "ts": int(time.time()), "items": hist_items}
+    if last_sys:
+        body["sys"] = last_sys                        # últimos datos técnicos: sobreviven al «offline» del latido
+    rem = reminders_snapshot()
+    if rem is not None:
+        body["reminders"] = rem
+    client.publish(T_HISTORY, json.dumps(body, ensure_ascii=False), qos=1, retain=True)
 
 
 def hist_add(item):
@@ -462,6 +566,7 @@ def on_app_notify(message):
 
 
 bus.on("iaia.app.notify", on_app_notify)
+bus.on("iaia.reminders.changed", lambda m: threading.Thread(target=hist_publish, daemon=True).start())
 
 # -- temporizadores: el puente ve cuándo se crea (duración dicha) y cuándo caduca (diálogo expired_timer de ovos-skill-alerts).
 #    Si el temporizador se cancela, la skill no dice nada al caducar, así que no hay aviso.
@@ -637,18 +742,19 @@ bus.on("iaia.monitor.sim", _on_sim)
 
 
 def _on_mqtt_cut(m):
-    """Solo para pruebas controladas: corta la conexión MQTT del puente N segundos y la restablece (no toca el broker)."""
-    secs = float(m.data.get("secs", 10))
+    """Solo para pruebas controladas: rompe el socket MQTT del puente (como una caída de red) y fuerza que la reconexión
+    automática de paho tarde N segundos. No toca el broker."""
+    secs = int(float(m.data.get("secs", 10)))
 
     def run():
         log("PRUEBA: corto MQTT", secs, "s")
-        client.disconnect()
-        time.sleep(secs)
-        log("PRUEBA: restablezco MQTT")
+        client.reconnect_delay_set(min_delay=secs, max_delay=secs)
         try:
-            client.reconnect()
+            client._sock.close()
         except Exception as e:
-            log("PRUEBA: error al reconectar:", e)
+            log("PRUEBA: no pude cortar el socket:", e)
+        time.sleep(secs + 5)
+        client.reconnect_delay_set(min_delay=1, max_delay=int(CONF.get("reconnect_max_s", 30)))
     threading.Thread(target=run, daemon=True).start()
 
 
@@ -668,8 +774,10 @@ def mqtt_outage_ended():
     threading.Thread(target=flush_pending_alerts, daemon=True).start()
     if since and time.time() - since >= MQTT_MIN_S:
         mins = max(1, round((time.time() - since) / 60))
-        notify_app("system", f"Alerta del sistema: la connexió amb el servidor s'ha perdut durant {mins} min i ja s'ha recuperat.",
-                   f"sys-mqtt-{int(since)}")
+        # en un hilo: on_connect corre en el hilo de red de paho, y esperar el PUBACK desde ahí lo bloquearía
+        threading.Thread(target=notify_app, daemon=True, args=(
+            "system", f"Alerta del sistema: la connexió amb el servidor s'ha perdut durant {mins} min i ja s'ha recuperat.",
+            f"sys-mqtt-{int(since)}")).start()
 
 
 def on_disconnect(c, userdata, *args):
@@ -749,6 +857,10 @@ client.on_message = on_message
 
 def stop(*_):
     try:
+        hist_publish()                                 # deja en el historial retenido los últimos datos antes de apagarse
+    except Exception:
+        pass
+    try:
         client.publish(T_STATUS, json.dumps({"online": False, "ts": int(time.time())}), qos=1, retain=True).wait_for_publish(3)
     finally:
         client.disconnect()
@@ -760,6 +872,7 @@ signal.signal(signal.SIGINT, stop)
 
 client.connect_async(CONF["host"], int(CONF.get("port", 8883)), keepalive=int(CONF.get("keepalive", 30)))
 client.loop_start()
+hb_n = 0
 while True:
     time.sleep(HEARTBEAT_S)
     publish_status()
@@ -767,5 +880,13 @@ while True:
         changed = _hist_prune_locked()
         if changed:
             _hist_save_locked()
-    if changed:
-        hist_publish()                                 # algún mensaje ha caducado (7 días)
+    try:
+        m = os.path.getmtime(REM_PATH)
+    except OSError:
+        m = 0
+    hb_n += 1
+    if m != rem_mtime:                                 # cambió el almacén de recordatorios (por si se perdió el evento del bus)
+        rem_mtime = m
+        changed = True
+    if changed or hb_n % 10 == 0:                      # y cada 5 min, para que el historial retenido lleve datos técnicos recientes
+        hist_publish()

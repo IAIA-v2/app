@@ -53,6 +53,8 @@ const S = {
   hist: store.load('hist', {}),                       // {id: [ítems]} historial común de la Iaia (lo publica la Pi, retenido en iaia/<id>/history)
   logs: store.load('logs', {}),                       // {id: [{mid,text,t,state,err}]}
   settings: Object.assign({ mode: 'demo', url: '', user: '', pass: '', prefix: 'iaia', sound: true, name: '' }, store.load('settings', {})),
+  sys: store.load('sys', {}),                         // {id: telemetria de la Pi (temp, ram, disc, serveis); ultimes dades conegudes}
+  rem: store.load('rem', {}),                         // {id: {upd, items}} recordatoris reals de la Pi (nomes consulta)
   status: {},                                         // {id: {online, ts}}
   pings: {},                                          // {id: [{t, ms, ok, bus, ver, err}]} (solo en memoria)
   conn: { kind: 'demo', msg: '' },
@@ -145,11 +147,18 @@ class Mqtt {
   onMsg(topic, payload) {
     let j; try { j = JSON.parse(payload.toString()); } catch { return; }
     const [, id, kind] = topic.split('/');
-    if (kind === 'status') setStatus(id, { online: !!j.online, ts: j.ts ? j.ts * 1000 : Date.now() });
+    if (kind === 'status') {
+      const o = { online: !!j.online, ts: j.ts ? j.ts * 1000 : Date.now() };
+      if (j.sys && typeof j.sys === 'object') { S.sys[id] = j.sys; store.save('sys', S.sys); }   // el «offline» del Last Will no porta dades: es conserven les últimes
+      setStatus(id, o);
+    }
     if (kind === 'ack' && this.pending.has(j.id)) this.pending.get(j.id)(j);
     if (kind === 'history' && Array.isArray(j.items)) {        // historial común (retenido): lo ven todos los familiares con esta Iaia
       S.hist[id] = j.items.filter(i => i && i.id && typeof i.text === 'string');
-      store.save('hist', S.hist); refresh();
+      store.save('hist', S.hist);
+      if (j.sys && j.sys.ts && (!S.sys[id] || j.sys.ts > (S.sys[id].ts || 0))) { S.sys[id] = j.sys; store.save('sys', S.sys); }
+      if (j.reminders && Array.isArray(j.reminders.items)) { S.rem[id] = j.reminders; store.save('rem', S.rem); }
+      refresh();
     }
     if (kind === 'messages' && j.id && typeof j.text === 'string' && j.text.trim()) {   // mensaje que la persona mayor envía por iniciativa propia
       // confirmación de recepción: la Iaia solo da el mensaje por entregado cuando la app lo confirma (se envía siempre, también si es un duplicado)
@@ -295,7 +304,7 @@ function timeline(id) {
   const now = Date.now(), by = new Map(), FINAL = ['replied', 'noreply', 'failed', 'said', 'incoming', 'alert'];
   (S.hist[id] || []).forEach(h => by.set(h.id, { mid: h.id, text: h.text, t: (h.t || 0) * 1000, state: histState(h), ask: h.kind === 'call', reply: h.reply, err: h.err, source: h.source || '', from: h.from || '', cat: h.category || '' }));
   (S.logs[id] || []).forEach(l => { const o = by.get(l.mid); if (!o) by.set(l.mid, l); else if (!FINAL.includes(l.state)) o.state = l.state; });
-  return [...by.values()].filter(e => now - e.t < HIST_TTL_MS).sort((a, b) => b.t - a.t).slice(0, HIST_MAX);
+  return [...by.values()].filter(e => e.cat !== 'system' && now - e.t < HIST_TTL_MS).sort((a, b) => b.t - a.t).slice(0, HIST_MAX);
 }
 function whoHtml(m) {
   if (m.source === 'iaia_voluntary' || m.source === 'iaia_alert') return '';
@@ -325,7 +334,9 @@ function statusHtml(d) {
 function vDev(d) {
   const o = isOnline(d.id);
   return `<a class="back" href="#inicio">‹ Els meus dispositius</a>
+    <div class="devgrid"><div class="col">
     <div class="panel hero"><div><div class="name" id="dname">${esc(d.name)}</div><div class="sub">${esc(d.id)}</div></div><div id="dst">${statusHtml(d)}</div></div>
+    <div class="tiles" id="tiles">${tilesHtml(d.id)}</div>
     <div class="panel"><div class="row"><div><div style="font-weight:600">Comprova la connexió</div><div class="hint" style="margin:2px 0 0">Envia un ping i espera el pong de la Iaia. No parla.</div></div>
       <button class="btn small ghost" id="ping" data-act="ping">📡 Ping</button></div>
       <div id="pingres">${pingHtml(d.id)}</div></div>
@@ -340,11 +351,86 @@ function vDev(d) {
       <p class="hint" style="margin-top:8px">«Truca»: la Iaia diu el missatge, escolta la resposta de la persona i te l’envia.</p>
       <p class="hint">${S.settings.name ? 'Enviaràs com a <b>' + esc(S.settings.name) + '</b>.' : 'Posa el teu nom a <a href="#ajustes">Configuració</a> perquè la teva família sàpiga qui escriu.'}</p>
       <p class="hint" id="sendhint">${o ? '' : 'Inactiva: no es pot enviar fins que torni a connectar-se.'}</p></div>
-    <h2>Missatges recents</h2><p class="hint" style="margin:0 0 6px">Tots els familiars amb aquesta Iaia veuen els mateixos missatges (últims 30, 7 dies).</p><div class="panel" id="log">${logHtml(d.id)}</div>
+    </div><div class="col">
+    <h2 style="margin-top:0">Missatges recents</h2><p class="hint" style="margin:0 0 6px">Tots els familiars amb aquesta Iaia veuen els mateixos missatges (últims 30, 7 dies).</p><div class="panel" id="log">${logHtml(d.id)}</div>
     <h2>Dispositiu</h2><div class="panel">
       <label for="rn" style="margin-top:0">Nom</label>
       <div class="row"><input type="text" id="rn" value="${esc(d.name)}" maxlength="30"><button class="btn small ghost" data-act="rename">Desa</button></div>
-      <div style="margin-top:14px"><button class="btn small danger" data-act="del">Elimina el dispositiu</button></div></div>`;
+      <div style="margin-top:14px"><button class="btn small danger" data-act="del">Elimina el dispositiu</button></div></div>
+    </div></div>`;
+}
+
+/* ---------- Estat del sistema i Recordatoris (apartats nous) ---------- */
+const SVC_NAMES = { 'ovos-messagebus': 'Bus de missatges', 'ovos-skills': 'Habilitats (skills)', 'ovos-listener': 'Reconeixement de veu', 'ovos-audio': 'Síntesi de veu i àudio', 'ovos-phal': 'Maquinari (PHAL)' };
+const LV = { ok: ['✓', 'Correcte'], warn: ['⚠', 'Atenció'], err: ['✕', 'Error'] };
+const lvlOf = (v, warn, err) => v >= err ? 'err' : v >= warn ? 'warn' : 'ok';
+const worst = ls => ls.includes('err') ? 'err' : ls.includes('warn') ? 'warn' : 'ok';
+const fmtB = b => b >= 1073741824 ? (b / 1073741824).toFixed(1).replace('.', ',') + ' GB' : Math.round(b / 1048576) + ' MB';
+const fmtUp = s => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`; };
+function sysLevels(sy) {
+  if (!sy) return null;
+  const L = {};
+  if (typeof sy.temp === 'number') L.temp = lvlOf(sy.temp, 70, 80);
+  if (sy.ram) L.ram = lvlOf(100 * sy.ram.used / sy.ram.total, 85, 95);
+  if (sy.disk) L.disk = lvlOf(100 * sy.disk.used / sy.disk.total, 80, 90);
+  if (sy.svc) Object.entries(sy.svc).forEach(([k, v]) => { L['svc-' + k] = v === false ? 'err' : 'ok'; });
+  return L;
+}
+const sysFresh = id => { const sy = S.sys[id]; return !!(sy && isOnline(id) && Date.now() - sy.ts * 1000 < STALE_MS * 2); };
+function dtCa(iso) {
+  const d = new Date(iso); if (isNaN(d)) return '';
+  const same = d.toDateString() === new Date().toDateString(), tom = d.toDateString() === new Date(Date.now() + 86400000).toDateString();
+  const day = same ? 'Avui' : tom ? 'Demà' : d.toLocaleDateString('ca', { weekday: 'long', day: 'numeric', month: 'long' });
+  return day.charAt(0).toUpperCase() + day.slice(1) + ' · ' + d.toLocaleTimeString('ca', { hour: '2-digit', minute: '2-digit' });
+}
+function tilesHtml(id) {
+  const sy = S.sys[id], L = sysLevels(sy), w = L ? worst(Object.values(L)) : null, fresh = sysFresh(id);
+  const sline = !sy ? 'Encara sense dades' : (typeof sy.temp === 'number' ? sy.temp.toFixed(0) + ' °C · ' : '') + (w === 'ok' ? 'tot correcte' : w === 'warn' ? 'cal vigilar-ho' : 'hi ha errors') + (fresh ? '' : ' · no actualitzat');
+  const rm = S.rem[id], pend = rm ? rm.items.filter(i => i.state === 'pending').length : null;
+  const rline = rm ? (pend ? `${pend} ${pend === 1 ? 'pendent' : 'pendents'}` : 'Cap pendent') : 'Encara sense dades';
+  return `<a class="card tile" href="#s-${esc(id)}"><div class="ico">🩺</div><div class="meta"><div class="name">Estat del sistema</div><div class="small ${w ? 'lv-' + w : ''}">${w ? LV[w][0] + ' ' : ''}${esc(sline)}</div></div><span class="chev">›</span></a>
+    <a class="card tile" href="#r-${esc(id)}"><div class="ico">📅</div><div class="meta"><div class="name">Recordatoris</div><div class="small">${esc(rline)}</div></div><span class="chev">›</span></a>`;
+}
+function metricHtml(label, big, sub, lv, pct) {
+  return `<div class="metric lv-${lv}"><div class="mh"><span>${label}</span><span class="lvb">${LV[lv][0]} ${LV[lv][1]}</span></div><div class="mv">${big}</div>${pct != null ? `<div class="bar"><i style="width:${Math.min(100, Math.max(2, pct))}%"></i></div>` : ''}<div class="small">${sub}</div></div>`;
+}
+function sysAlerts(id) {
+  const by = new Map();
+  (S.hist[id] || []).filter(h => h.kind === 'alert' && h.category === 'system').forEach(h => by.set(h.id, { text: h.text, t: (h.t || 0) * 1000 }));
+  (S.logs[id] || []).filter(l => l.cat === 'system').forEach(l => { if (!by.has(l.mid)) by.set(l.mid, { text: l.text, t: l.t }); });
+  return [...by.values()].sort((a, b) => b.t - a.t).slice(0, 30);
+}
+function vSys(d) {
+  const sy = S.sys[d.id], L = sysLevels(sy), o = isOnline(d.id), fresh = sysFresh(d.id);
+  const back = `<a class="back" href="#d-${esc(d.id)}">‹ ${esc(d.name)}</a>`;
+  const head = `<header class="top"><div><h1>Estat del sistema</h1><p class="sub">${esc(d.name)} · ${esc(d.id)}</p></div><span class="pill ${o ? 'on' : 'off'}"><i class="dot"></i>${o ? 'Actiu' : 'Inactiu'}</span></header>`;
+  const al = sysAlerts(d.id);
+  const alerts = `<h2>Alertes i errors importants</h2><div class="panel">${al.length ? `<ul class="log">${al.map(a => `<li class="avis avis-system"><div><div class="t av">⚠️ Alerta del sistema</div><div>${esc(a.text.replace(/^Alerta del sistema:\s*/, '').replace(/^./, c => c.toUpperCase()))}</div><div class="t">${esc(dtCa(new Date(a.t).toISOString()))}</div></div></li>`).join('')}</ul>` : '<p class="hint" style="margin:0">Cap alerta tècnica recent.</p>'}</div>`;
+  if (!sy) return `${back}${head}<div class="empty"><div class="big">🩺</div><p>Encara no hi ha dades d’aquesta Iaia. Apareixeran quan estigui connectada.</p></div>${alerts}`;
+  const stale = fresh ? '' : `<div class="stale">⚠ ${o ? 'Dades antigues' : 'La Iaia està desconnectada'}: es mostren les últimes dades disponibles, <b>no actualitzades</b> (${esc(ago(sy.ts * 1000))}).</div>`;
+  const m = [];
+  if (typeof sy.temp === 'number') m.push(metricHtml('🌡️ Temperatura', sy.temp.toFixed(1).replace('.', ',') + ' °C', 'Avís a partir de 70 °C; error a 80 °C', L.temp, sy.temp));
+  if (sy.ram) { const p = 100 * sy.ram.used / sy.ram.total; m.push(metricHtml('🧠 Memòria RAM', Math.round(p) + ' % en ús', `${fmtB(sy.ram.used)} usats · ${fmtB(sy.ram.total - sy.ram.used)} lliures de ${fmtB(sy.ram.total)}`, L.ram, p)); }
+  if (sy.disk) { const p = 100 * sy.disk.used / sy.disk.total; m.push(metricHtml('💾 Emmagatzematge', Math.round(p) + ' % ple', `${fmtB(sy.disk.used)} usats · ${fmtB(sy.disk.total - sy.disk.used)} lliures de ${fmtB(sy.disk.total)}`, L.disk, p)); }
+  const svc = sy.svc ? `<h2>Serveis d’OVOS</h2><div class="panel"><ul class="log">${Object.entries(sy.svc).map(([k, v]) => { const lv = v === false ? 'err' : 'ok'; return `<li><div><div>${esc(SVC_NAMES[k] || k)}</div><div class="t">${esc(k)}</div></div><span class="st ${lv === 'ok' ? 'ok' : 'fail'}">${v === false ? '✕ Aturat' : '✓ En marxa'}</span></li>`; }).join('')}</ul></div>` : '';
+  return `${back}${head}${stale}
+    <div class="sysgrid">${m.join('')}</div>
+    <p class="hint upd">Última actualització: <b>${esc(new Date(sy.ts * 1000).toLocaleString('ca', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</b> (${esc(ago(sy.ts * 1000))})${sy.up ? ' · encesa fa ' + esc(fmtUp(sy.up)) : ''}${fresh ? ' · s’actualitza sola cada 30 s' : ''}</p>
+    <div class="twocol"><div>${svc}</div><div>${alerts}</div></div>`;
+}
+function vRem(d) {
+  const rm = S.rem[d.id], o = isOnline(d.id);
+  const back = `<a class="back" href="#d-${esc(d.id)}">‹ ${esc(d.name)}</a>`;
+  const head = `<header class="top"><div><h1>Recordatoris</h1><p class="sub">${esc(d.name)} · només consulta</p></div><span class="pill ${o ? 'on' : 'off'}"><i class="dot"></i>${o ? 'Actiu' : 'Inactiu'}</span></header>`;
+  if (!rm) return `${back}${head}<div class="empty"><div class="big">📅</div><p>Encara no hi ha dades d’aquesta Iaia. Apareixeran quan estigui connectada.</p></div>`;
+  const pend = rm.items.filter(i => i.state === 'pending').sort((a, b) => a.when.localeCompare(b.when));
+  const done = rm.items.filter(i => i.state !== 'pending').sort((a, b) => b.when.localeCompare(a.when));
+  const li = (i, st) => `<li><div><div class="t av">${esc(dtCa(i.when))}</div><div>${i.reason ? esc(i.reason.charAt(0).toUpperCase() + i.reason.slice(1)) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div></div>${st}</li>`;
+  return `${back}${head}
+    ${o ? '' : `<div class="stale">⚠ La Iaia està desconnectada: es mostra l’última llista coneguda (${esc(ago(rm.upd * 1000))}).</div>`}
+    <div class="twocol"><div><h2>Pendents <span class="cnt">${pend.length}</span></h2><div class="panel">${pend.length ? `<ul class="log">${pend.map(i => li(i, '<span class="st wait">⏳ Pendent</span>')).join('')}</ul>` : '<p class="hint" style="margin:0">No hi ha recordatoris pendents</p>'}</div></div>
+    <div><h2>Realitzats <span class="cnt">${done.length}</span></h2><div class="panel">${done.length ? `<ul class="log">${done.map(i => li(i, i.state === 'done' ? '<span class="st ok">✓ Fet</span>' : '<span class="st fail">No avisat</span>')).join('')}</ul>` : '<p class="hint" style="margin:0">Encara no se n’ha executat cap.</p>'}</div></div></div>
+    <p class="hint">Llista real guardada a la Raspberry; la veuen igual tots els familiars. Per crear-ne un, digues-li a la Iaia: «Recorda’m demà a les deu…».</p>`;
 }
 
 function vAdd() {
@@ -411,6 +497,8 @@ function render(keep) {
   if (h === 'nuevo') html = vAdd();
   else if (h === 'ajustes') html = vSet();
   else if (h.startsWith('d-') && dev(h.slice(2))) html = vDev(dev(h.slice(2)));
+  else if (h.startsWith('s-') && dev(h.slice(2))) html = vSys(dev(h.slice(2)));
+  else if (h.startsWith('r-') && dev(h.slice(2))) html = vRem(dev(h.slice(2)));
   else html = vHome();
   app.innerHTML = html + tabbar(h);
   if (!keep) window.scrollTo(0, 0);
@@ -424,13 +512,15 @@ function refresh() {   // actualizaciones en vivo sin tocar lo que el usuario es
     const st = $('#dst'); if (st) st.innerHTML = statusHtml(d);
     const lg = $('#log'); if (lg) lg.innerHTML = logHtml(d.id);
     const pr = $('#pingres'); if (pr) pr.innerHTML = pingHtml(d.id);
+    const tl = $('#tiles'); if (tl) tl.innerHTML = tilesHtml(d.id);
     const busy = !!$('#call[data-busy],#send[data-busy]');
     ['#send', '#call'].forEach(q => { const b = $(q); if (b && !busy) b.disabled = !o; });
     const hint = $('#sendhint'); if (hint) hint.textContent = o ? '' : 'Inactiva: no es pot enviar fins que torni a connectar-se.';
     return;
   }
-  render(true);
+  render(true);   // vistes «Estat del sistema» i «Recordatoris»: no tenen camps d'escriptura
 }
+setInterval(() => { if (/^[sr]-/.test(hash())) refresh(); }, 15000);   // «fa X min» al dia
 
 /* ---------- dictat per veu (Web Speech API, només al navegador; el text no s'envia fins que l'usuari ho decideix) ---------- */
 const voice = { st: 'idle', rec: null, base: '', last: '', fin: '', interim: '', err: '', msg: '', timer: null, trace: [], sid: 0, shared: null, endAt: 0, startT: null };

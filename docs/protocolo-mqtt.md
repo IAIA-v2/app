@@ -188,6 +188,34 @@ Bus de OVOS (no pasa por MQTT):
 
 Permisos ACL: no hacen falta nuevos (mismos topics `messages` y `history`, ya autorizados).
 
+### 4.2 quinquies. Telemetría y recordatorios para los apartados «Estat del sistema» y «Recordatoris»
+
+**No hay topics ni permisos nuevos** (no hay que tocar la VM de Dídac): se amplían `status` y `history`, que ya estaban autorizados. Son campos opcionales: una app o un puente antiguos los ignoran.
+
+**`iaia/<id>/status`** (retenido, cada 30 s, versión `0.2`) lleva ahora `sys`. No pasa por el historial de mensajes.
+
+```json
+{"online": true, "ts": 1796030580, "ver": "0.2", "sys": {"ts": 1796030580, "temp": 49.0,
+  "ram": {"total": 8455389184, "used": 3651665920}, "disk": {"total": 30818349056, "used": 18434891776},
+  "up": 4350, "svc": {"ovos-messagebus": true, "ovos-skills": true, "ovos-listener": true, "ovos-audio": true, "ovos-phal": true}}}
+```
+
+`temp` en °C; `ram` y `disk` en bytes; `up` en segundos; `svc`: `true` activo, `false` parado, `null` no se pudo comprobar. Cuando el puente cae, el Last Will sobrescribe el retenido con `{"online": false}` sin `sys`; por eso la app guarda en local los últimos datos y los muestra marcados como **no actualizados**.
+
+**`iaia/<id>/history`** (retenido) lleva dos campos nuevos además de `items`:
+- `sys`: la última telemetría (se republica cada 5 min y al apagarse el puente), para que un móvil que abre la app con la Pi desconectada tenga los últimos datos conocidos.
+- `reminders`: `{"upd": <segundos Unix de la última modificación>, "items": [...]}` con los recordatorios **reales** leídos del almacén de la skill en la Pi (`recordatoris.json`), no deducidos de los mensajes.
+
+```json
+{"upd": 1796030400, "items": [
+  {"id": "5e0345b0f16c", "when": "2026-11-30T17:00:00+01:00", "reason": "tens visita al metge", "state": "pending", "fired": ""},
+  {"id": "6fa358c0fa29", "when": "2026-11-30T09:27:00+01:00", "reason": "", "state": "done", "fired": "2026-11-30T09:27:01+01:00"}]}
+```
+
+`state`: `pending`, `done` o `missed` (la Pi estaba apagada y pasaron más de 2 h). Pendientes por fecha; los últimos 20 realizados. El `id` es único y estable. La skill emite `iaia.reminders.changed` en el bus al crear o ejecutar un recordatorio y el puente republica en el acto (además comprueba el fichero cada 30 s por si se perdiera el evento). Todos los familiares con la misma `<id>` reciben lo mismo; otra IAIA tiene otra `<id>` y otros topics. Es solo consulta: no hay órdenes para crear, editar o cancelar desde la app.
+
+**Alertas técnicas** (`kind: "alert"`, `category: "system"`): siguen en `items`, pero ya no cuentan en los 30 mensajes (se guardan aparte: hasta 30 durante 30 días) y la app las muestra en «Estat del sistema», no en los mensajes recientes. Los avisos de temporizador y recordatorio siguen en la conversación.
+
 ### 4.2 ter. `iaia/<id>/history`: historial común (retenido)
 
 Lo publica **solo la Raspberry** (QoS 1, retenido) cada vez que cambia el historial, y de nuevo al reconectar al broker. Todos los familiares vinculados a la misma IAIA (mismo `<id>`) reciben el mismo contenido nada más suscribirse, incluso si tenían la app cerrada. Los últimos 30 mensajes; los de más de 7 días caducan.

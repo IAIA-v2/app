@@ -138,6 +138,15 @@ La Iaia envía sola a la app, y quedan en el historial compartido de todos los f
 
 Si MQTT falla, el aviso se guarda en la Pi y se envía al volver la conexión; el aviso por voz local no depende de ello. Detalle de criterios y formato: `docs/protocolo-mqtt.md`, sección 4.2 quater. Si cambia el puente, `install.sh` lo vuelve a descargar. Todavía no hay notificaciones push con la app cerrada: los avisos se ven al abrirla.
 
+## Estat del sistema i Recordatoris
+
+Desde la ficha de cada Iaia, dos tarjetas abren apartados propios (solo consulta):
+
+- **🩺 Estat del sistema:** activa/inactiva, temperatura, RAM, almacenamiento, servicios de OVOS, última actualización e historial de alertas técnicas. Se actualiza sola cada 30 s con el latido (`status.sys`); si la Iaia está desconectada, muestra los últimos datos y avisa de que **no están actualizados**.
+- **📅 Recordatoris:** pendientes (por fecha), realizados y «No hi ha recordatoris pendents». Salen del fichero real de la Pi, no del historial; al crear uno por voz aparece solo y al ejecutarse pasa a realizados.
+
+En pantallas anchas (tablet/PC) la ficha y los apartados usan dos columnas. Sin topics ni permisos MQTT nuevos: ver `docs/protocolo-mqtt.md`, sección 4.2 quinquies. Hay que actualizar también el puente de la Pi (`install.sh`).
+
 ## Aspecto (Material You)
 
 La interfaz sigue Material 3: colores tonales, formas redondeadas, barra inferior con indicador, botones tonales y modo claro/oscuro. En **Configuració → Aparença** se elige el tema (Sistema, Clar o Fosc) y el color (verd, blau, lila, rosa, taronja, turquesa); se guarda en el móvil.

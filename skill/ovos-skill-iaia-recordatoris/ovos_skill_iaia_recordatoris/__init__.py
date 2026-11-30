@@ -89,6 +89,10 @@ class IaiaRecordatorisSkill(OVOSSkill):
             os.fsync(f.fileno())
         os.replace(tmp, DB_PATH)      # escriptura atòmica: o queda el fitxer vell o el nou, mai a mitges
         os.chmod(DB_PATH, 0o600)
+        try:                          # avisa al pont perquè actualitzi la llista que veu l'app (només consulta)
+            self.bus.emit(Message("iaia.reminders.changed", {}))
+        except Exception:
+            pass
 
     def _prune(self):
         lim = now_local() - dt.timedelta(days=KEEP_DAYS)
