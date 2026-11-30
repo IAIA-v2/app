@@ -316,7 +316,7 @@ function timeline(id) {
   const now = Date.now(), by = new Map(), FINAL = ['replied', 'noreply', 'failed', 'said', 'incoming', 'alert'];
   (S.hist[id] || []).forEach(h => by.set(h.id, { mid: h.id, text: h.text, t: (h.t || 0) * 1000, state: histState(h), ask: h.kind === 'call', reply: h.reply, err: h.err, source: h.source || '', from: h.from || '', cat: h.category || '' }));
   (S.logs[id] || []).forEach(l => { const o = by.get(l.mid); if (!o) by.set(l.mid, l); else if (!FINAL.includes(l.state)) o.state = l.state; });
-  return [...by.values()].filter(e => e.cat !== 'system' && now - e.t < HIST_TTL_MS).sort((a, b) => b.t - a.t).slice(0, HIST_MAX);
+  return [...by.values()].filter(e => e.cat !== 'system' && e.cat !== 'reminder' && now - e.t < HIST_TTL_MS).sort((a, b) => b.t - a.t).slice(0, HIST_MAX);
 }
 function whoHtml(m) {
   if (m.source === 'iaia_voluntary' || m.source === 'iaia_alert') return '';
