@@ -467,11 +467,16 @@ async function remFlush(id) {
 }
 const remFlushAll = () => S.devices.forEach(d => remFlush(d.id));
 setInterval(remFlushAll, 10000);
+const SONS = [['defecte', 'So per defecte'], ['campana', 'Campana'], ['suau', 'Suau'], ['digital', 'Digital'], ['melodia', 'Melodia'], ['alerta', 'Alerta']];
+let soAudio = null;
+function soPlay(id) {   // vista prèvia al mòbil/ordinador; el so real el reprodueix la Iaia
+  try { if (soAudio) soAudio.pause(); soAudio = new Audio('so/' + id + '.wav'); const p = soAudio.play(); if (p && p.catch) p.catch(() => toast('No s’ha pogut reproduir el so.')); } catch (e) { toast('No s’ha pogut reproduir el so.'); }
+}
 function formFrom(it) {
-  const f = { reason: '', date: '', time: '09:00', freq: 'once', interval: 1, unit: 'days', days: [], hasEnd: false, until: '' };
+  const f = { reason: '', date: '', time: '09:00', freq: 'once', interval: 1, unit: 'days', days: [], hasEnd: false, until: '', snd: 'defecte' };
   if (it) {
     const st = (it.start || it.when || '').slice(0, 16), r = it.rep || { freq: 'once' };
-    Object.assign(f, { reason: it.reason || '', date: st.slice(0, 10), time: st.slice(11, 16), freq: r.freq || 'once', interval: r.interval || 1, unit: r.unit || 'days', days: (r.days || []).slice(), hasEnd: !!r.until, until: r.until || '' });
+    Object.assign(f, { reason: it.reason || '', date: st.slice(0, 10), time: st.slice(11, 16), freq: r.freq || 'once', interval: r.interval || 1, unit: r.unit || 'days', days: (r.days || []).slice(), hasEnd: !!r.until, until: r.until || '', snd: SONS.some(x => x[0] === it.snd) ? it.snd : 'defecte' });
   } else { const n = nowMad(); f.date = n.slice(0, 10); }
   return f;
 }
@@ -497,6 +502,8 @@ function remFormHtml(id) {
       ${f.unit === 'weeks' ? `<label>Dies de la setmana <span class="hint" style="margin:0">(si no en tries cap, el de la data d’inici)</span></label><div class="chips" role="group" aria-label="Dies de la setmana">${DAYS.map((d, i) => `<button type="button" class="chip daychip ${f.days.includes(i) ? 'on' : ''}" data-act="rday" data-d="${i}" aria-pressed="${f.days.includes(i)}">${d}</button>`).join('')}</div>` : ''}` : ''}
     ${f.freq !== 'once' ? `<label>Final de la repetició</label><div class="seg" role="group"><button type="button" data-act="rend" data-v="0" class="${f.hasEnd ? '' : 'act'}">Sense final</button><button type="button" data-act="rend" data-v="1" class="${f.hasEnd ? 'act' : ''}">Fins al dia</button></div>
       ${f.hasEnd ? `<label for="rf-until">Última data</label><input type="date" id="rf-until" data-rf="until" value="${esc(f.until)}" min="${esc(f.date)}">` : ''}` : ''}
+    <label for="rf-snd">So del recordatori</label>
+    <div class="two"><div><select id="rf-snd" data-rf="snd">${SONS.map(([v, t]) => opt(v, t, f.snd)).join('')}</select></div><div><button type="button" class="btn small ghost" style="width:100%" data-act="sopreview">▶ Escolta</button></div></div>
     ${u.err ? `<p class="formerr" role="alert">${esc(u.err)}</p>` : ''}
     <div class="formbtns"><button type="button" class="btn" data-act="remsave">Desa el recordatori</button><button type="button" class="btn ghost" data-act="remformno">Cancel·la</button></div>
     <p class="hint" style="margin-top:10px">Hora de Madrid. ${S.remui.offline ? '' : ''}Si la Iaia està desconnectada, es desarà al mòbil i s’enviarà quan torni a connectar-se.</p></form>`;
@@ -798,6 +805,7 @@ function finishPair(id) {
 const actions = {
   remnew() { S.remui = { mode: 'new', f: formFrom(null), err: '' }; render(true); setTimeout(() => { const e = $('#rf-reason'); if (e) e.focus(); }, 50); },
   remedit(el) { const id = hash().slice(2), it = ((S.rem[id] || {}).items || []).find(i => i.id === el.dataset.rid); if (!it) return; S.remui = { mode: 'edit', rid: it.id, rev: it.rev, f: formFrom(it), err: '' }; render(true); },
+  sopreview() { const e = $('#rf-snd'); soPlay(e ? e.value : 'defecte'); },
   remformno() { S.remui = null; render(true); },
   rday(el) { const f = S.remui.f, d = +el.dataset.d; f.days = f.days.includes(d) ? f.days.filter(x => x !== d) : f.days.concat(d); render(true); },
   rend(el) { S.remui.f.hasEnd = el.dataset.v === '1'; if (!S.remui.f.hasEnd) S.remui.f.until = ''; render(true); },
@@ -809,7 +817,7 @@ const actions = {
     else if (f.freq !== 'once' && f.hasEnd && !f.until) u.err = 'Escull la data en què acaba la repetició o tria «Sense final».';
     else if (f.freq !== 'once' && f.hasEnd && f.until < f.date) u.err = 'La data final no pot ser anterior a l’inici.';
     if (u.err) return render(true);
-    const op = { op: u.mode === 'edit' ? 'edit' : 'add', rid: u.mode === 'edit' ? u.rid : uid() + uid(), reason: f.reason.trim(), when_local: f.date + 'T' + f.time, rep: repFrom(f) };
+    const op = { op: u.mode === 'edit' ? 'edit' : 'add', rid: u.mode === 'edit' ? u.rid : uid() + uid(), reason: f.reason.trim(), when_local: f.date + 'T' + f.time, rep: repFrom(f), snd: f.snd };
     if (u.mode === 'edit') op.rev = u.rev;
     S.remui = null; remEnqueue(id, op, f.reason.trim() || 'Recordatori'); toast(isOnline(id) ? 'Enviant a la Iaia…' : 'Desat al mòbil: s’enviarà quan la Iaia estigui connectada.');
   },

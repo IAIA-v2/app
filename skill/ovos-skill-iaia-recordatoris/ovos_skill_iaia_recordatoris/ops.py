@@ -17,6 +17,11 @@ import datetime as dt
 from . import recurrence as R
 
 OPS_KEEP = 300
+SONS = ("defecte", "campana", "suau", "digital", "melodia", "alerta")   # «defecte» = res/avis.wav (el d'abans); la resta, res/so/<id>.wav
+
+
+def norm_snd(v):
+    return v if v in SONS else "defecte"
 MAX_REASON = 200
 
 
@@ -24,7 +29,7 @@ def public(it):
     """Camps d'un recordatori que veuen les apps."""
     return {"id": it["id"], "when": it["when"], "reason": it.get("reason") or "", "state": it["state"],
             "rep": it.get("rep") or {"freq": "once"}, "enabled": it.get("enabled", True), "rev": it.get("rev", 1),
-            "src": it.get("src", "voice"), "series": it.get("series", ""), "fired": it.get("fired_at", "")}
+            "src": it.get("src", "voice"), "series": it.get("series", ""), "fired": it.get("fired_at", ""), "snd": norm_snd(it.get("snd"))}
 
 
 def _err(code, msg, item=None):
@@ -83,7 +88,7 @@ def _apply(items, op, now):
         if nxt is None:
             return _err("passat", "La data i l'hora ja han passat."), False
         it = {"id": rid, "when": nxt.isoformat(), "start": start.isoformat(), "reason": reason or None, "created": now.isoformat(),
-              "state": "pending", "text": "(app)", "rep": rep, "enabled": True, "rev": 1, "src": "app"}
+              "state": "pending", "text": "(app)", "rep": rep, "enabled": True, "rev": 1, "src": "app", "snd": norm_snd(op.get("snd"))}
         items.append(it)
         return {"ok": True, "rid": rid, "item": public(it)}, True
     if it is None:
@@ -126,6 +131,8 @@ def _apply(items, op, now):
         if "reason" in op:
             it["reason"] = " ".join(str(op.get("reason") or "").split())[:MAX_REASON] or None
             it["src"] = "app"
+        if "snd" in op:
+            it["snd"] = norm_snd(op.get("snd"))
         rep = R.norm_rep(op["rep"]) if "rep" in op else (it.get("rep") or {"freq": "once"})
         if "when_local" in op or "rep" in op:
             start = _parse_local(op["when_local"]) if "when_local" in op else dt.datetime.fromisoformat(it.get("start") or it["when"])
@@ -168,7 +175,7 @@ def fire_due(items, now, max_retard_s):
         if fire:
             occ = {"id": "%s-%s" % (it["id"], when.strftime("%Y%m%d%H%M")), "when": it["when"], "reason": it.get("reason"),
                    "state": "done", "fired_at": now.isoformat(), "series": it["id"], "created": it.get("created"),
-                   "rep": {"freq": "once"}, "src": it.get("src", "voice")}
+                   "rep": {"freq": "once"}, "src": it.get("src", "voice"), "snd": norm_snd(it.get("snd"))}
             items.append(occ)
             due.append(dict(occ))
         start = dt.datetime.fromisoformat(it.get("start") or it["when"])

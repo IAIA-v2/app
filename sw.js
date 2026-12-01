@@ -1,8 +1,9 @@
 /* Service worker: guarda la "carcasa" de la app para que abra al instante y sin red.
    El estado de los dispositivos NUNCA se cachea: llega siempre en vivo por MQTT. */
-const CACHE = 'iaia-remoto-v14';
+const CACHE = 'iaia-remoto-v15';
 const SHELL = ['./', 'index.html', 'theme.css', 'app.css', 'app.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+  'so/defecte.wav', 'so/campana.wav', 'so/suau.wav', 'so/digital.wav', 'so/melodia.wav', 'so/alerta.wav'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

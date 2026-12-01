@@ -284,7 +284,7 @@ def reminders_snapshot():
             reason = (raw if i.get("src") == "app" else speak2(raw) or "").strip()      # los de voz se muestran en 2.ª persona
             out.append({"id": i["id"], "when": i["when"], "reason": reason[:200], "state": i["state"], "fired": i.get("fired_at", ""),
                         "rep": i.get("rep") or {"freq": "once"}, "enabled": i.get("enabled", True), "rev": i.get("rev", 1),
-                        "src": i.get("src", "voice"), "series": i.get("series", ""), "start": i.get("start", i["when"])})
+                        "src": i.get("src", "voice"), "snd": i.get("snd") if i.get("snd") in SND_IDS else "defecte", "series": i.get("series", ""), "start": i.get("start", i["when"])})
         except Exception:
             continue
     pend = sorted([i for i in out if i["state"] == "pending"], key=lambda i: i["when"])
@@ -820,7 +820,8 @@ def on_connect(c, userdata, flags, rc, *extra):
 # ---- Recordatorios desde la app: la skill iaia-recordatoris aplica la operación; aquí solo se reenvía y se confirma ----
 rem_waiters = {}               # opid -> [Event, resultado]
 REM_TIMEOUT_S = 8
-REM_FIELDS = ("op", "rid", "reason", "when_local", "rep", "rev", "enabled", "scope")
+REM_FIELDS = ("op", "rid", "reason", "when_local", "rep", "rev", "enabled", "scope", "snd")
+SND_IDS = ("defecte", "campana", "suau", "digital", "melodia", "alerta")
 
 
 def _on_rem_result(m):

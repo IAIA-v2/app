@@ -146,7 +146,7 @@ class IaiaRecordatorisSkill(OVOSSkill):
     def _avisa(self, it):
         LOG.info("iaia-recordatoris: avís %s", it["id"])
         self._avisa_app(it)
-        self._so()
+        self._so(it.get("snd"))
         try:
             self.speak(P.reminder_sentence(it.get("reason")), wait=True)
         except Exception:
@@ -162,9 +162,16 @@ class IaiaRecordatorisSkill(OVOSSkill):
         except Exception:
             LOG.exception("iaia-recordatoris: no he pogut avisar la app")
 
-    def _so(self):
+    @staticmethod
+    def _so_path(snd):
+        snd = O.norm_snd(snd)
+        p = os.path.join(os.path.dirname(__file__), "res", "so", snd + ".wav")
+        return p if snd != "defecte" and os.path.exists(p) else SOUND      # si falta el fitxer, el so de sempre
+
+    def _so(self, snd=None):
         """So curt, bloquejant: quan acaba el procés, Piper ja pot parlar sense trepitjar-lo."""
-        for cmd in (["pw-play", "--volume", SOUND_VOLUME, SOUND], ["aplay", "-q", SOUND]):
+        path = self._so_path(snd)
+        for cmd in (["pw-play", "--volume", SOUND_VOLUME, path], ["aplay", "-q", path]):
             try:
                 subprocess.run(cmd, timeout=10, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return

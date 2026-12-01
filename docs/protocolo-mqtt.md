@@ -338,3 +338,7 @@ El puente traduce cada uno al `ack` correspondiente (`accepted` y `started` no s
 * Las respuestas de `ask` solo llegan a la app si está abierta: `ack` no se retiene.
 * El código `<id>` es a la vez identificador y secreto de acceso. Es provisional; el emparejado real está en «Pendiente» del README.
 * `ver` no aparece en el Last Will.
+
+### 4.2 septies — So del recordatori (`snd`)
+
+Camp opcional `snd` a les operacions `add`/`edit` (`cmd {type:"rem"}`) i a cada element de `history.reminders.items`. Valors: `defecte` (el so d'abans, per defecte i per als recordatoris per veu), `campana`, `suau`, `digital`, `melodia`, `alerta`. Un valor desconegut o absent equival a `defecte`. Es desa amb el recordatori (`recordatoris.json`), es manté en reiniciar la Pi i en les repeticions (cada aparició sona amb el so de la sèrie). La Pi reprodueix `res/so/<snd>.wav` i després diu el recordatori per veu. La vista prèvia és local a l'app (`so/<id>.wav`, en cau del service worker). Sense topics ni ACL nous.
