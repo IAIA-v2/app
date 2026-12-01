@@ -342,3 +342,7 @@ El puente traduce cada uno al `ack` correspondiente (`accepted` y `started` no s
 ### 4.2 septies — So del recordatori (`snd`)
 
 Camp opcional `snd` a les operacions `add`/`edit` (`cmd {type:"rem"}`) i a cada element de `history.reminders.items`. Valors: `defecte` (el so d'abans, per defecte i per als recordatoris per veu), `campana`, `suau`, `digital`, `melodia`, `alerta`. Un valor desconegut o absent equival a `defecte`. Es desa amb el recordatori (`recordatoris.json`), es manté en reiniciar la Pi i en les repeticions (cada aparició sona amb el so de la sèrie). La Pi reprodueix `res/so/<snd>.wav` i després diu el recordatori per veu. La vista prèvia és local a l'app (`so/<id>.wav`, en cau del service worker). Sense topics ni ACL nous.
+
+### 4.2 octies — Importància i confirmació per veu
+
+`prio` (`normal|important|molt`) a `add`/`edit` i a cada element de `history.reminders.items`, amb `attempts`, `confirmed` (hora) i `alert`. Estats nous: `awaiting` (Pendent de confirmació), `confirmed`, `unconfirmed` (Sense confirmació). Temps (des de l'hora original, sense deriva): molt = cada 1 min, límit 5; important = cada 3, límit 15; normal = cada 5, límit 20. En cada intent la Pi fa so + motiu + pregunta + escolta curta; si la resposta és una confirmació clara, diu «D'acord, recordatori confirmat.» i para. Al límit: una sola alerta (`messages`, `type:"alert"`, `category:"reminder"`, `sub:"unconfirmed"`, `title`, `at`, id `rcu-<id>`). Cada aparició d'un recurrent té el seu estat. Sense topics ni ACL nous.

@@ -94,7 +94,7 @@ due, ch = O.fire_due(items, now, 300)
 check("desactivat: no sona", (len(due), next(i for i in items if i["id"] == "p2")["state"]), (0, "missed"))
 items.append({"id": "p3", "when": "2026-11-30T11:59:30+01:00", "reason": "x", "state": "pending"})
 due, ch = O.fire_due(items, now, 300)
-check("puntual a l'hora: sona", (len(due), next(i for i in items if i["id"] == "p3")["state"]), (1, "done"))
+check("puntual a l'hora: sona", (len(due), next(i for i in items if i["id"] == "p3")["state"]), (1, "awaiting"))
 # --- so del recordatori
 r, _ = op(opid="s1", op="add", rid="sn1", reason="so", when_local="2026-12-05T10:00", rep={"freq": "daily"}, snd="campana")
 check("add amb so", r["item"]["snd"], "campana")

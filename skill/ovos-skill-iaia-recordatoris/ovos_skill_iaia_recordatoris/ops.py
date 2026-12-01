@@ -24,8 +24,9 @@ def norm_snd(v):
     return v if v in SONS else "defecte"
 
 
-# Importància del recordatori (només es tria des de l'app). De moment només es desa; els temps d'avís de cada nivell vindran després.
-PRIOS = ("normal", "important", "molt")
+# Importància: (segons entre avisos, segons de límit des de l'hora original). Només es configura des de l'app.
+PRIOS = {"normal": (300, 1200), "important": (180, 900), "molt": (60, 300)}
+PRIO_TITOL = {"normal": "Recordatori", "important": "Recordatori important", "molt": "Recordatori molt important"}
 
 
 def norm_prio(v):
@@ -37,7 +38,8 @@ def public(it):
     """Camps d'un recordatori que veuen les apps."""
     return {"id": it["id"], "when": it["when"], "reason": it.get("reason") or "", "state": it["state"],
             "rep": it.get("rep") or {"freq": "once"}, "enabled": it.get("enabled", True), "rev": it.get("rev", 1),
-            "src": it.get("src", "voice"), "series": it.get("series", ""), "fired": it.get("fired_at", ""), "snd": norm_snd(it.get("snd")), "prio": norm_prio(it.get("prio"))}
+            "src": it.get("src", "voice"), "series": it.get("series", ""), "fired": it.get("fired_at", ""), "snd": norm_snd(it.get("snd")),
+            "prio": norm_prio(it.get("prio")), "attempts": it.get("attempts", 0), "confirmed": it.get("confirmed_at", ""), "alert": bool(it.get("alert_sent"))}
 
 
 def _err(code, msg, item=None):
@@ -104,6 +106,9 @@ def _apply(items, op, now):
     if kind == "cancel":
         if it["state"] == "cancelled":
             return {"ok": True, "rid": rid, "item": public(it)}, False
+        if it["state"] == "awaiting":                       # a mig avisar: es cancel·la i s'aturen les repeticions
+            it["state"], it["cancelled_at"], it["rev"] = "cancelled", now.isoformat(), it.get("rev", 1) + 1
+            return {"ok": True, "rid": rid, "item": public(it)}, True
         if it["state"] != "pending":
             return _err("ja_executat", "Aquest recordatori ja s'ha executat.", it), False
         if op.get("scope") == "one" and (it.get("rep") or {}).get("freq", "once") != "once":
@@ -156,14 +161,14 @@ def _apply(items, op, now):
 
 
 def fire_due(items, now, max_retard_s):
-    """Revisa els pendents vençuts. Retorna (a_avisar, canviat). Marca l'estat ABANS que la skill parli (mai dos avisos).
+    """Revisa els pendents vençuts. Retorna (nous_en_confirmació, canviat). Marca l'estat ABANS que la skill parli (mai dos avisos).
 
-    - Puntual vençut dins la tolerància i activat: es marca «done» i s'avisa. Vençut abans (la Pi estava apagada) o desactivat:
-      «missed» (no realitzat), sense sonar.
-    - Recurrent: si l'aparició és recent i està activat, es crea un registre «done» d'aquella aparició i s'avisa; la sèrie
-      salta a la propera aparició vàlida (les passades no es reprodueixen). Si no n'hi ha més, la sèrie acaba (done).
+    - Puntual vençut dins la tolerància i activat: passa a «awaiting» (pendent de confirmació). Vençut abans (la Pi estava apagada)
+      o desactivat: «missed» (no realitzat), sense sonar.
+    - Recurrent: si l'aparició és recent i està activat, es crea un registre «awaiting» d'aquella aparició (amb el seu propi estat
+      de confirmació); la sèrie salta a la propera aparició vàlida. Si no n'hi ha més, la sèrie acaba (done).
     """
-    due, changed = [], False
+    new, changed = [], False
     for it in items:
         if it.get("state") != "pending":
             continue
@@ -176,18 +181,19 @@ def fire_due(items, now, max_retard_s):
         changed = True
         if rep.get("freq", "once") == "once":
             if fire:
-                it["state"], it["fired_at"] = "done", now.isoformat()
-                due.append(dict(it))
+                _to_awaiting(it, now)
+                new.append(it)
             else:
                 it["state"] = "missed"
             it["rev"] = it.get("rev", 1) + 1
             continue
         if fire:
             occ = {"id": "%s-%s" % (it["id"], when.strftime("%Y%m%d%H%M")), "when": it["when"], "reason": it.get("reason"),
-                   "state": "done", "fired_at": now.isoformat(), "series": it["id"], "created": it.get("created"),
-                   "rep": {"freq": "once"}, "src": it.get("src", "voice"), "snd": norm_snd(it.get("snd"))}
+                   "created": it.get("created"), "rep": {"freq": "once"}, "src": it.get("src", "voice"), "series": it["id"],
+                   "snd": norm_snd(it.get("snd")), "prio": norm_prio(it.get("prio"))}
+            _to_awaiting(occ, now)
             items.append(occ)
-            due.append(dict(occ))
+            new.append(occ)
         start = dt.datetime.fromisoformat(it.get("start") or it["when"])
         nxt = R.next_after(start, rep, now)
         if nxt is None:
@@ -195,4 +201,59 @@ def fire_due(items, now, max_retard_s):
         else:
             it["when"] = nxt.isoformat()
         it["rev"] = it.get("rev", 1) + 1
-    return due, changed
+    return new, changed
+
+
+def _to_awaiting(it, now):
+    it["state"], it["fired_at"] = "awaiting", now.isoformat()
+    it["attempts"], it["att_idx"] = 0, -1
+    it["prio"] = norm_prio(it.get("prio"))
+
+
+def due_steps(items, now, scale=1.0):
+    """Passos pendents de la confirmació: [(registre, "attempt"|"expire", k)] ordenats (més important primer, després més antic).
+
+    Els intents es compten des de l'hora ORIGINAL (when + k·interval): sense deriva. Si n'hi ha de perduts (skill ocupada, Pi
+    reiniciada) NO es recuperen: només es fa l'actual."""
+    out = []
+    for it in items:
+        if it.get("state") != "awaiting":
+            continue
+        every, limit = (x / scale for x in PRIOS[norm_prio(it.get("prio"))])
+        el = (now - dt.datetime.fromisoformat(it["when"])).total_seconds()
+        if el >= limit:
+            out.append((it, "expire", 0))
+        else:
+            k = max(0, int(el // every))
+            if k > it.get("att_idx", -1):
+                out.append((it, "attempt", k))
+    rank = {"molt": 0, "important": 1, "normal": 2}
+    out.sort(key=lambda x: (rank[norm_prio(x[0].get("prio"))], x[0]["when"]))
+    return out
+
+
+def mark_attempt(it, k, now):
+    it["att_idx"], it["attempts"] = k, it.get("attempts", 0) + 1
+    it["last_attempt"] = now.isoformat()
+
+
+def confirm(it, now):
+    it["state"], it["confirmed_at"] = "confirmed", now.isoformat()
+
+
+def expire(it, now):
+    """Límit sense confirmació verbal. L'alerta als familiars es marca com a enviada (`alert_sent`) només quan s'ha emès."""
+    it["state"], it["expired_at"] = "unconfirmed", now.isoformat()
+
+
+def alert_texts(it):
+    """Títol i missatge de l'alerta als familiars. Només diu que NO s'ha rebut confirmació verbal (no que no s'hagi fet)."""
+    p = norm_prio(it.get("prio"))
+    limit_min = PRIOS[p][1] // 60
+    hh = dt.datetime.fromisoformat(it["when"]).astimezone(R.TZ).strftime("%H:%M")
+    title = PRIO_TITOL[p] + " sense confirmar"
+    reason = (it.get("reason_shown") or it.get("reason") or "").strip().rstrip(".")
+    what = "el recordatori «%s» (programat a les %s)" % (reason, hh) if reason else "el recordatori programat a les %s" % hh
+    text = ("No hem detectat confirmació que el teu familiar hagi atès %s, després de %d minuts. "
+            "Comprova que estigui bé.") % (what, limit_min)
+    return title, text

@@ -25,17 +25,21 @@ Com funciona
 import datetime as dt
 import json
 import os
+import queue
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from zoneinfo import ZoneInfo
 
 from ovos_bus_client.message import Message
+from ovos_bus_client.session import SessionManager
 from ovos_utils.log import LOG
 from ovos_workshop.decorators import intent_handler
 from ovos_workshop.skills import OVOSSkill
 
+from . import confirm as CF
 from . import ops as O
 from . import parser as P
 
@@ -44,6 +48,8 @@ DB_PATH = os.environ.get("IAIA_RECORDATORIS_DB") or os.path.expanduser("~/.local
 SOUND = os.path.join(os.path.dirname(__file__), "res", "avis.wav")
 SOUND_VOLUME = "0.22"         # volum del so d'avís (només del so, el volum de l'altaveu no es toca); igual que la veu de la Iaia
 MAX_RETARD_S = 5 * 60              # si l'avís arriba amb més retard (Pi apagada o skill parada), NO sona: queda com a «no realitzat»
+CONFIRM_OFF = os.path.join(os.path.dirname(DB_PATH), "confirmacio_off")   # si existeix aquest fitxer: avís d'una sola vegada, sense escoltar (interruptor d'emergència)
+LISTEN_FAILS_MAX = 3               # errors d'escolta seguits => 10 min sense escoltar (només avisar)
 KEEP_DAYS = 7                      # els fets/perduts s'esborren del fitxer passats 7 dies
 CHECK_S = 2
 MAX_ASKS = 2                       # preguntes màximes per cada dada que falta
@@ -61,6 +67,12 @@ class IaiaRecordatorisSkill(OVOSSkill):
         self.items = self._load()
         self._prune()
         self.add_event("iaia.reminders.op", self._on_op)
+        self.add_event("iaia.reminders.test_scale", self._on_scale)
+        self.add_event("iaia.reminders.stop_all", self._on_stop_all)
+        self._scale, self._scale_until = 1.0, 0.0          # només per a proves: divideix intervals i límits durant uns minuts
+        self._q, self._queued = queue.Queue(), set()
+        self._listen_fails, self._listen_pause_until = 0, 0.0
+        threading.Thread(target=self._worker, name="iaia-recordatoris-avisos", daemon=True).start()
         self._thread = threading.Thread(target=self._loop, name="iaia-recordatoris", daemon=True)
         self._thread.start()
         LOG.info("iaia-recordatoris: %d pendents (%s)", len([i for i in self.items if i["state"] == "pending"]), DB_PATH)
@@ -106,7 +118,7 @@ class IaiaRecordatorisSkill(OVOSSkill):
         lim = now_local() - dt.timedelta(days=KEEP_DAYS)
         with self._lock:
             n = len(self.items)
-            self.items = [i for i in self.items if i["state"] == "pending" or dt.datetime.fromisoformat(i["when"]) > lim]
+            self.items = [i for i in self.items if i["state"] in ("pending", "awaiting") or dt.datetime.fromisoformat(i["when"]) > lim]
             if len(self.items) != n:
                 self._save()
 
@@ -118,20 +130,153 @@ class IaiaRecordatorisSkill(OVOSSkill):
             except Exception:
                 LOG.exception("iaia-recordatoris: error al vigilar els recordatoris")
 
+    def _sc(self):
+        return self._scale if time.time() < self._scale_until else 1.0
+
+    def _on_scale(self, message):
+        """Només proves: temps accelerats (1-60×, màx. 30 min). Els temps definitius no es toquen."""
+        try:
+            sc = max(1.0, min(60.0, float(message.data.get("scale", 1))))
+            self._scale, self._scale_until = sc, time.time() + min(1800.0, float(message.data.get("secs", 300)))
+            LOG.warning("iaia-recordatoris: PROVA amb temps accelerat x%s", sc)
+        except Exception:
+            pass
+
+    def _on_stop_all(self, message):
+        """Aturada d'emergència: buida la cua i dóna per acabats els recordatoris que esperaven confirmació."""
+        with self._lock:
+            n = 0
+            for it in self.items:
+                if it.get("state") == "awaiting":
+                    it["state"] = "done"
+                    n += 1
+            self._save()
+        LOG.warning("iaia-recordatoris: aturada d'emergència, %d recordatoris tancats", n)
+
     def _check(self):
+        """Vigilant: MAI bloqueja (no parla ni escolta). Marca estats, desa i passa els intents a la cua del fil d'avisos."""
+        now = now_local()
+        todo = []
+        with self._lock:
+            before = [(i["id"], i["state"]) for i in self.items if i["state"] == "pending"]
+            new, changed = O.fire_due(self.items, now, MAX_RETARD_S)
+            for iid, st in before:
+                it = next((x for x in self.items if x["id"] == iid), None)
+                if it and it["state"] == "missed":
+                    LOG.warning("iaia-recordatoris: recordatori no realitzat (vençut sense avisar): %s", iid)
+            for it, kind, k in O.due_steps(self.items, now, self._sc()):
+                if kind == "expire":
+                    O.expire(it, now)
+                    changed = True
+                elif it["id"] not in self._queued:
+                    self._queued.add(it["id"])
+                    todo.append(it["id"])
+            if changed:
+                self._save()
+            alerts = [dict(i) for i in self.items if i.get("state") == "unconfirmed" and not i.get("alert_sent")]
+        for it in alerts:
+            self._alerta(it)
+        for iid in todo:
+            self._q.put(iid)
+
+    def _worker(self):
+        """Un sol avís alhora (so, veu i escolta curta); la resta espera a la cua."""
+        while not self._stop.is_set():
+            try:
+                iid = self._q.get(timeout=1)
+            except queue.Empty:
+                continue
+            try:
+                self._intent(iid)
+            except Exception:
+                LOG.exception("iaia-recordatoris: error en l'avís %s", iid)
+            finally:
+                self._queued.discard(iid)
+
+    def _alerta(self, it):
+        """Alerta als familiars (només diu que no s'ha rebut confirmació verbal). Una sola vegada per aparició."""
+        try:
+            it = dict(it)
+            it["reason_shown"] = (it.get("reason") or "") if it.get("src") == "app" else P.reason_second_person(it.get("reason") or "")
+            title, text = O.alert_texts(it)
+            at = int(dt.datetime.fromisoformat(it["when"]).timestamp())
+            self.bus.emit(Message("iaia.app.notify", {"id": "rcu-" + it["id"], "category": "reminder", "sub": "unconfirmed",
+                                                      "title": title, "text": text, "at": at}))
+            with self._lock:
+                x = next((i for i in self.items if i["id"] == it["id"]), None)
+                if x is not None and not x.get("alert_sent"):
+                    x["alert_sent"] = now_local().isoformat()
+                    self._save()
+            LOG.info("iaia-recordatoris: alerta de recordatori sense confirmar %s", it["id"])
+        except Exception:
+            LOG.exception("iaia-recordatoris: no he pogut enviar l'alerta %s", it.get("id"))
+
+    def _listen_enabled(self):
+        return not os.path.exists(CONFIRM_OFF) and time.time() >= self._listen_pause_until
+
+    def _intent(self, iid):
+        """Un intent d'avís: so + motiu + pregunta + escolta curta (get_response). Es marca i es desa ABANS de parlar."""
         now = now_local()
         with self._lock:
-            # primer es marca i es desa, després es parla: mai dos avisos. Els vençuts de fa estona (Pi apagada) no sonen.
-            before = [(i["id"], i["state"]) for i in self.items if i["state"] == "pending"]
-            due, changed = O.fire_due(self.items, now, MAX_RETARD_S)
-            if changed:
-                for iid, st in before:
-                    it = next((x for x in self.items if x["id"] == iid), None)
-                    if it and it["state"] == "missed":
-                        LOG.warning("iaia-recordatoris: recordatori no realitzat (vençut sense avisar): %s", iid)
-                self._save()
-        for it in due:
-            self._avisa(it)
+            it = next((i for i in self.items if i["id"] == iid), None)
+            if it is None or it.get("state") != "awaiting":
+                return
+            st = [x for x in O.due_steps([it], now, self._sc()) if x[1] == "attempt"]
+            if not st:
+                return
+            O.mark_attempt(it, st[0][2], now)
+            self._save()
+            snap = dict(it)
+        listen = self._listen_enabled()
+        LOG.info("iaia-recordatoris: avís %s (intent %d, %s, %s)", iid, snap["attempts"], snap.get("prio", "normal"), "escolta" if listen else "sense escolta")
+        if snap["attempts"] == 1:
+            self._avisa_app(snap)
+        self._so(snap.get("snd"))
+        try:
+            self.speak(P.reminder_sentence(snap.get("reason")), wait=True)
+        except Exception:
+            LOG.exception("iaia-recordatoris: no he pogut dir l'avís %s", iid)
+        if not listen:
+            if os.path.exists(CONFIRM_OFF):                      # interruptor d'emergència: comportament d'abans (un sol avís)
+                with self._lock:
+                    x = next((i for i in self.items if i["id"] == iid), None)
+                    if x is not None and x.get("state") == "awaiting":
+                        x["state"] = "done"
+                        self._save()
+            return
+        ans = None
+        try:
+            self.speak("Em pots confirmar que ho has sentit?", wait=True)
+            # el nucli només dóna la resposta a les skills «converse» de la sessió; una skill que comença ella la conversa
+            # (sense frase prèvia de la persona) s'hi ha d'apuntar abans, i s'avisa el listener (sync)
+            m = Message("mycroft.mic.listen", {}, {"skill_id": self.skill_id})
+            sess = SessionManager.get(m)
+            sess.add_converse_handler(self.skill_id)
+            m.context["session"] = sess.serialize()
+            SessionManager.sync(m)
+            ans = self.get_response(num_retries=0, message=m)
+            self._listen_fails = 0
+        except Exception:
+            self._listen_fails += 1
+            LOG.exception("iaia-recordatoris: error d'escolta (%d seguits)", self._listen_fails)
+            if self._listen_fails >= LISTEN_FAILS_MAX:
+                self._listen_pause_until, self._listen_fails = time.time() + 600, 0
+                LOG.error("iaia-recordatoris: escolta pausada 10 min; només es repeteixen els avisos")
+            return
+        ok = CF.is_confirmation(ans or "")
+        LOG.info("iaia-recordatoris: resposta a %s: %r -> %s", iid, ans, "confirmat" if ok else "no confirmat")
+        if not ok:
+            return
+        with self._lock:
+            x = next((i for i in self.items if i["id"] == iid), None)
+            if x is None or x.get("state") != "awaiting":
+                return
+            O.confirm(x, now_local())
+            self._save()
+        try:
+            self.speak("D'acord, recordatori confirmat.", wait=True)
+        except Exception:
+            pass
 
     def _on_op(self, message):
         """Operació de l'app (crear, editar, activar/desactivar, cancel·lar) enviada pel pont: s'aplica sota el pany i es respon."""
@@ -142,15 +287,6 @@ class IaiaRecordatorisSkill(OVOSSkill):
                 self._save()
         LOG.info("iaia-recordatoris: operació %s %s -> %s", op.get("op"), op.get("rid"), "ok" if res.get("ok") else res.get("error"))
         self.bus.emit(Message("iaia.reminders.op.result", dict(res, opid=op.get("opid", ""))))
-
-    def _avisa(self, it):
-        LOG.info("iaia-recordatoris: avís %s", it["id"])
-        self._avisa_app(it)
-        self._so(it.get("snd"))
-        try:
-            self.speak(P.reminder_sentence(it.get("reason")), wait=True)
-        except Exception:
-            LOG.exception("iaia-recordatoris: no he pogut dir l'avís %s", it["id"])
 
     def _avisa_app(self, it):
         """Avís a la app (historial compartit): només emet un esdeveniment al bus; el pont iaia-bridge fa l'enviament.

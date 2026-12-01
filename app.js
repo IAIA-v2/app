@@ -171,7 +171,7 @@ class Mqtt {
       if (logs.some(e => e.mid === j.id)) return;                                        // ya mostrado (reentrega QoS 1)
       const cat = AVIS[j.category] ? j.category : '';       // avís automàtic (issue #9): temporitzador, recordatori o alerta del sistema
       addLog(id, { mid: j.id, text: j.text, t: j.ts ? j.ts * 1000 : Date.now(), state: cat ? 'alert' : 'incoming', source: j.source || '', cat });
-      toast(cat ? AVIS[cat][0] + ' ' + j.text.slice(0, 80) : 'Missatge de la Iaia: ' + j.text.slice(0, 80));
+      toast(cat ? AVIS[cat][0] + ' ' + (j.title ? j.title + ': ' : '') + j.text.slice(0, 80) : 'Missatge de la Iaia: ' + j.text.slice(0, 80));
       refresh();
     }
   }
@@ -396,6 +396,7 @@ function dtCa(iso) {   // sempre a l'hora de Madrid, que és la de la Iaia
   const d = new Date(iso); if (isNaN(d)) return '';
   return dayName(d, madDay(d)) + ' · ' + d.toLocaleTimeString('ca', Object.assign({ hour: '2-digit', minute: '2-digit' }, MAD));
 }
+const hhmmCa = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString('ca', Object.assign({ hour: '2-digit', minute: '2-digit' }, MAD)); };
 const dtLocalCa = ls => { const [dp, tp] = ls.split('T'); return dayName(new Date(dp + 'T12:00:00'), dp) + ' · ' + tp; };   // «YYYY-MM-DDTHH:MM», ja en hora de Madrid
 const nowMad = () => new Date().toLocaleString('sv-SE', MAD).replace(' ', 'T').slice(0, 16);   // «YYYY-MM-DDTHH:MM» ara a Madrid
 function tilesHtml(id) {
@@ -468,8 +469,9 @@ async function remFlush(id) {
 const remFlushAll = () => S.devices.forEach(d => remFlush(d.id));
 setInterval(remFlushAll, 10000);
 const SONS = [['defecte', 'So per defecte'], ['campana', 'Campana'], ['suau', 'Suau'], ['digital', 'Digital'], ['melodia', 'Melodia'], ['alerta', 'Alerta']];
-const PRIOS = [['normal', 'Normal'], ['important', 'Important'], ['molt', 'Molt important']];   // importància (per ara només es desa)
+const PRIOS = [['normal', 'Normal', 5, 20], ['important', 'Important', 3, 15], ['molt', 'Molt important', 1, 5]];   // valor, text, avís cada (min), límit (min)
 const prioTxt = v => (PRIOS.find(p => p[0] === v) || PRIOS[0])[1];
+const prioHint = v => { const p = PRIOS.find(x => x[0] === v) || PRIOS[0]; return `Si no confirmes, la Iaia repeteix l’avís cada ${p[2]} ${p[2] === 1 ? 'minut' : 'minuts'} i, passats ${p[3]} minuts, avisa els familiars.`; };
 let soAudio = null;
 function soPlay(id) {   // vista prèvia al mòbil/ordinador; el so real el reprodueix la Iaia
   try { if (soAudio) soAudio.pause(); soAudio = new Audio('so/' + id + '.wav'); const p = soAudio.play(); if (p && p.catch) p.catch(() => toast('No s’ha pogut reproduir el so.')); } catch (e) { toast('No s’ha pogut reproduir el so.'); }
@@ -508,6 +510,7 @@ function remFormHtml(id) {
     <div class="two"><div><select id="rf-snd" data-rf="snd">${SONS.map(([v, t]) => opt(v, t, f.snd)).join('')}</select></div><div><button type="button" class="btn small ghost" style="width:100%" data-act="sopreview">▶ Escolta</button></div></div>
     <label for="rf-prio">Importància del recordatori</label>
     <select id="rf-prio" data-rf="prio">${PRIOS.map(([v, t]) => opt(v, t, f.prio)).join('')}</select>
+    <p class="hint" style="margin-top:6px">${esc(prioHint(f.prio))}</p>
     ${u.err ? `<p class="formerr" role="alert">${esc(u.err)}</p>` : ''}
     <div class="formbtns"><button type="button" class="btn" data-act="remsave">Desa el recordatori</button><button type="button" class="btn ghost" data-act="remformno">Cancel·la</button></div>
     <p class="hint" style="margin-top:10px">Hora de Madrid. ${S.remui.offline ? '' : ''}Si la Iaia està desconnectada, es desarà al mòbil i s’enviarà quan torni a connectar-se.</p></form>`;
@@ -547,8 +550,9 @@ function vRem(d) {
     <div class="remact"><button class="btn small ghost" data-act="remdiscard" data-opid="${esc(x.id)}">Descarta</button></div></li>`).join('');
   const total = pend.length + adds.length;
   const none = '<p class="hint" style="margin:0">No hi ha recordatoris pendents</p>';
-  const stateLbl = i => i.state === 'done' ? '<span class="st ok">✓ Fet</span>' : i.state === 'missed' ? '<span class="st fail">No realitzat</span>' : '<span class="st wait">Acabat</span>';
-  const doneLi = i => `<li><div><div class="t av">${esc(dtCa(i.when))}</div><div>${i.reason ? esc(i.reason.charAt(0).toUpperCase() + i.reason.slice(1)) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div></div>${stateLbl(i)}</li>`;
+  const stateLbl = i => i.state === 'confirmed' ? '<span class="st ok">✓ Confirmat</span>' : i.state === 'awaiting' ? '<span class="st wait">Pendent de confirmació</span>' : i.state === 'unconfirmed' ? '<span class="st fail">Sense confirmació</span>' : i.state === 'cancelled' ? '<span class="st wait">Cancel·lat</span>' : i.state === 'done' ? '<span class="st ok">✓ Fet</span>' : i.state === 'missed' ? '<span class="st fail">No realitzat</span>' : '<span class="st wait">Acabat</span>';
+  const confInfo = i => (i.attempts ? `Importància: ${prioTxt(i.prio)} · Intents: ${i.attempts}${i.state === 'confirmed' && i.confirmed ? ' · Confirmat a les ' + esc(hhmmCa(i.confirmed)) : ''}` : '');
+  const doneLi = i => `<li><div><div class="t av">${esc(dtCa(i.when))}</div>${confInfo(i) ? `<div class="t">${confInfo(i)}</div>` : ''}<div>${i.reason ? esc(i.reason.charAt(0).toUpperCase() + i.reason.slice(1)) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div></div>${stateLbl(i)}</li>`;
   return `${back}${head}${failH}${offline}${form}
     <div class="twocol"><div><h2>Pendents <span class="cnt">${total}</span></h2><div class="panel">${total ? `<ul class="log">${addLi}${pend.map(i => remItemHtml(i, d.id, q)).join('')}</ul>` : none}</div></div>
     <div><h2>Realitzats <span class="cnt">${done.length}</span></h2><div class="panel">${done.length ? `<ul class="log">${done.map(doneLi).join('')}</ul>` : '<p class="hint" style="margin:0">Encara no se n’ha executat cap.</p>'}</div></div></div>
@@ -895,7 +899,7 @@ app.addEventListener('input', e => {   // formulari de recordatoris: el que s'es
 });
 app.addEventListener('change', e => {   // els camps que canvien quins altres es veuen sí que repinten
   const el = e.target.closest('[data-rf]'); if (!el || !S.remui) return; const k = el.dataset.rf;
-  if (k === 'freq' || k === 'unit') { S.remui.f[k] = el.value; render(true); }
+  if (k === 'freq' || k === 'unit' || k === 'prio') { S.remui.f[k] = el.value; render(true); }
 });
 app.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el && el.type !== 'checkbox' && actions[el.dataset.act]) actions[el.dataset.act](el); });
 app.addEventListener('change', e => { const el = e.target.closest('[data-act]'); if (el && el.type === 'checkbox' && actions[el.dataset.act]) actions[el.dataset.act](el); });
