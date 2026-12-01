@@ -468,15 +468,17 @@ async function remFlush(id) {
 const remFlushAll = () => S.devices.forEach(d => remFlush(d.id));
 setInterval(remFlushAll, 10000);
 const SONS = [['defecte', 'So per defecte'], ['campana', 'Campana'], ['suau', 'Suau'], ['digital', 'Digital'], ['melodia', 'Melodia'], ['alerta', 'Alerta']];
+const PRIOS = [['normal', 'Normal'], ['important', 'Important'], ['molt', 'Molt important']];   // importància (per ara només es desa)
+const prioTxt = v => (PRIOS.find(p => p[0] === v) || PRIOS[0])[1];
 let soAudio = null;
 function soPlay(id) {   // vista prèvia al mòbil/ordinador; el so real el reprodueix la Iaia
   try { if (soAudio) soAudio.pause(); soAudio = new Audio('so/' + id + '.wav'); const p = soAudio.play(); if (p && p.catch) p.catch(() => toast('No s’ha pogut reproduir el so.')); } catch (e) { toast('No s’ha pogut reproduir el so.'); }
 }
 function formFrom(it) {
-  const f = { reason: '', date: '', time: '09:00', freq: 'once', interval: 1, unit: 'days', days: [], hasEnd: false, until: '', snd: 'defecte' };
+  const f = { reason: '', date: '', time: '09:00', freq: 'once', interval: 1, unit: 'days', days: [], hasEnd: false, until: '', snd: 'defecte', prio: 'normal' };
   if (it) {
     const st = (it.start || it.when || '').slice(0, 16), r = it.rep || { freq: 'once' };
-    Object.assign(f, { reason: it.reason || '', date: st.slice(0, 10), time: st.slice(11, 16), freq: r.freq || 'once', interval: r.interval || 1, unit: r.unit || 'days', days: (r.days || []).slice(), hasEnd: !!r.until, until: r.until || '', snd: SONS.some(x => x[0] === it.snd) ? it.snd : 'defecte' });
+    Object.assign(f, { reason: it.reason || '', date: st.slice(0, 10), time: st.slice(11, 16), freq: r.freq || 'once', interval: r.interval || 1, unit: r.unit || 'days', days: (r.days || []).slice(), hasEnd: !!r.until, until: r.until || '', snd: SONS.some(x => x[0] === it.snd) ? it.snd : 'defecte', prio: PRIOS.some(p => p[0] === it.prio) ? it.prio : 'normal' });
   } else { const n = nowMad(); f.date = n.slice(0, 10); }
   return f;
 }
@@ -504,6 +506,8 @@ function remFormHtml(id) {
       ${f.hasEnd ? `<label for="rf-until">Última data</label><input type="date" id="rf-until" data-rf="until" value="${esc(f.until)}" min="${esc(f.date)}">` : ''}` : ''}
     <label for="rf-snd">So del recordatori</label>
     <div class="two"><div><select id="rf-snd" data-rf="snd">${SONS.map(([v, t]) => opt(v, t, f.snd)).join('')}</select></div><div><button type="button" class="btn small ghost" style="width:100%" data-act="sopreview">▶ Escolta</button></div></div>
+    <label for="rf-prio">Importància del recordatori</label>
+    <select id="rf-prio" data-rf="prio">${PRIOS.map(([v, t]) => opt(v, t, f.prio)).join('')}</select>
     ${u.err ? `<p class="formerr" role="alert">${esc(u.err)}</p>` : ''}
     <div class="formbtns"><button type="button" class="btn" data-act="remsave">Desa el recordatori</button><button type="button" class="btn ghost" data-act="remformno">Cancel·la</button></div>
     <p class="hint" style="margin-top:10px">Hora de Madrid. ${S.remui.offline ? '' : ''}Si la Iaia està desconnectada, es desarà al mòbil i s’enviarà quan torni a connectar-se.</p></form>`;
@@ -522,7 +526,7 @@ function remItemHtml(i, id, q) {
   const badges = `${off ? '<span class="bdg off">⏸ Desactivat</span>' : ''}${sync ? '<span class="bdg sync">↻ Pendent de sincronització</span>' : ''}`;
   return `<li class="remit ${off ? 'is-off' : ''}"><div class="remtop"><div><div class="t av">${esc(dtCa(i.when))}${recurrent ? ' · ↻' : ''}</div>
     <div>${i.reason ? esc(i.reason.charAt(0).toUpperCase() + i.reason.slice(1)) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div>
-    <div class="t">${esc(rep)}</div>${badges ? `<div class="bdgs">${badges}</div>` : ''}</div></div>
+    <div class="t">${esc(rep)} · Importància: ${esc(prioTxt(i.prio))}</div>${badges ? `<div class="bdgs">${badges}</div>` : ''}</div></div>
     <div class="remact"><label class="sw2"><input type="checkbox" class="tog" data-act="remtoggle" data-rid="${esc(i.id)}" ${off ? '' : 'checked'} ${sync ? 'disabled' : ''} aria-label="Activat"><span>Activat</span></label>
       <button class="btn small ghost" data-act="remedit" data-rid="${esc(i.id)}" ${sync ? 'disabled' : ''}>Edita</button>
       <button class="btn small danger" data-act="remcancel" data-rid="${esc(i.id)}" ${sync ? 'disabled' : ''}>Cancel·la</button></div></li>`;
@@ -817,7 +821,7 @@ const actions = {
     else if (f.freq !== 'once' && f.hasEnd && !f.until) u.err = 'Escull la data en què acaba la repetició o tria «Sense final».';
     else if (f.freq !== 'once' && f.hasEnd && f.until < f.date) u.err = 'La data final no pot ser anterior a l’inici.';
     if (u.err) return render(true);
-    const op = { op: u.mode === 'edit' ? 'edit' : 'add', rid: u.mode === 'edit' ? u.rid : uid() + uid(), reason: f.reason.trim(), when_local: f.date + 'T' + f.time, rep: repFrom(f), snd: f.snd };
+    const op = { op: u.mode === 'edit' ? 'edit' : 'add', rid: u.mode === 'edit' ? u.rid : uid() + uid(), reason: f.reason.trim(), when_local: f.date + 'T' + f.time, rep: repFrom(f), snd: f.snd, prio: f.prio };
     if (u.mode === 'edit') op.rev = u.rev;
     S.remui = null; remEnqueue(id, op, f.reason.trim() || 'Recordatori'); toast(isOnline(id) ? 'Enviant a la Iaia…' : 'Desat al mòbil: s’enviarà quan la Iaia estigui connectada.');
   },

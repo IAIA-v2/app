@@ -22,6 +22,7 @@ Seguridad
        "username": "<USUARIO>", "password": "<PASSWORD>",
        "device_id": "IAIA-XXXX-XXXX", "prefix": "iaia"}
 """
+import datetime as dt
 import json
 import os
 import queue
@@ -278,13 +279,14 @@ def reminders_snapshot():
     out = []
     for i in items:
         try:
-            if i.get("state") == "cancelled":
+            if i.get("state") == "cancelled" or str(i.get("id", "")).startswith("e2e-"):   # cancelados y pruebas internas no se publican
                 continue
             raw = i.get("reason") or ""
             reason = (raw if i.get("src") == "app" else speak2(raw) or "").strip()      # los de voz se muestran en 2.ª persona
             out.append({"id": i["id"], "when": i["when"], "reason": reason[:200], "state": i["state"], "fired": i.get("fired_at", ""),
                         "rep": i.get("rep") or {"freq": "once"}, "enabled": i.get("enabled", True), "rev": i.get("rev", 1),
-                        "src": i.get("src", "voice"), "snd": i.get("snd") if i.get("snd") in SND_IDS else "defecte", "series": i.get("series", ""), "start": i.get("start", i["when"])})
+                        "src": i.get("src", "voice"), "snd": i.get("snd") if i.get("snd") in SND_IDS else "defecte", "prio": i.get("prio") if i.get("prio") in ("normal", "important", "molt") else "normal",
+                        "attempts": i.get("attempts", 0), "confirmed": i.get("confirmed_at", ""), "alert": bool(i.get("alert_sent")), "series": i.get("series", ""), "start": i.get("start", i["when"])})
         except Exception:
             continue
     pend = sorted([i for i in out if i["state"] == "pending"], key=lambda i: i["when"])
@@ -355,6 +357,32 @@ def _hist_save_locked():
     os.replace(tmp, HISTORY_PATH)
 
 
+def scan_unconfirmed():
+    """Recordatorios «Sense confirmació» del almacén: garantiza UNA alerta por aparición aunque el evento del bus se perdiera
+    (puente parado, reinicio). Deduplica por id (`rcu-<id>`) con el fichero de avisos vistos."""
+    try:
+        with open(REM_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        items = d["items"] if isinstance(d, dict) else d
+        from ovos_skill_iaia_recordatoris import ops as O, parser as P
+        if not hasattr(O, "alert_texts"):
+            return                                   # versión de la skill sin confirmación por voz
+    except Exception:
+        return
+    for i in items:
+        try:
+            if i.get("state") != "unconfirmed":
+                continue
+            if time.time() - dt.datetime.fromisoformat(i["when"]).timestamp() > 6 * 24 * 3600:
+                continue
+            j = dict(i, reason_shown=(i.get("reason") or "") if i.get("src") == "app" else P.reason_second_person(i.get("reason") or ""))
+            title, text = O.alert_texts(j)
+            threading.Thread(target=notify_app, args=("reminder", text, "rcu-" + i["id"],
+                             {"title": title, "sub": "unconfirmed", "at": int(dt.datetime.fromisoformat(i["when"]).timestamp())}), daemon=True).start()
+        except Exception as e:
+            log("scan_unconfirmed:", e)
+
+
 def hist_publish():
     """Publica el historial retenido (QoS 1). Solo si history_publish está activado en la config."""
     if not HISTORY_PUBLISH or not client.is_connected():
@@ -423,7 +451,7 @@ recent_sent = {}          # texto normalizado -> hora del último envío (anti-d
 send_lock = threading.Lock()
 
 
-def send_to_app(texto, source="iaia_voluntary", mid=None, tipo="message", category=None):
+def send_to_app(texto, source="iaia_voluntary", mid=None, tipo="message", category=None, extra=None):
     """Publica el mensaje en iaia/<id>/messages. Devuelve (publicado_en_broker, id, error)."""
     mid = mid or f"m{int(time.time() * 1000):x}"
     if not client.is_connected():
@@ -432,6 +460,8 @@ def send_to_app(texto, source="iaia_voluntary", mid=None, tipo="message", catego
     payload = {"id": mid, "type": tipo, "source": source, "text": str(texto), "ts": int(time.time())}
     if category:
         payload["category"] = category                 # timer | reminder | system (avisos, issue #9)
+    if extra:
+        payload.update({k: v for k, v in extra.items() if k in ("title", "sub", "at")})   # alerta de recordatorio sin confirmar
     try:
         res = client.publish(T_MESSAGES, json.dumps(payload, ensure_ascii=False), qos=1, retain=False)
         if res.rc != mqtt.MQTT_ERR_SUCCESS:
@@ -525,7 +555,7 @@ def _save_json(path, data):
 notif_seen.update(_load_json(SEEN_PATH, {}))
 
 
-def notify_app(category, text, nid):
+def notify_app(category, text, nid, extra=None):
     """Guarda el aviso en el historial compartido y lo envía a la app si hay conexión. Devuelve el estado final."""
     text = " ".join(str(text).split())[:MSG_MAX_CHARS]
     nid = str(nid)
@@ -542,6 +572,8 @@ def notify_app(category, text, nid):
         notif_seen[nid] = now
         _save_json(SEEN_PATH, notif_seen)
     item = {"id": nid, "kind": "alert", "category": category, "source": "iaia_alert", "text": text, "from": "", "state": "pending"}
+    if extra:
+        item.update({k: v for k, v in extra.items() if k in ("title", "sub", "at") and v})
     hist_add(item)                                     # persistente; se republica solo al volver MQTT
     return _push_alert(item)
 
@@ -554,7 +586,8 @@ def _push_alert(item):
     ev = threading.Event()
     app_waiters[nid] = ev
     try:
-        published, _, err = send_to_app(item["text"], source="iaia_alert", mid=nid, tipo="alert", category=item["category"])
+        published, _, err = send_to_app(item["text"], source="iaia_alert", mid=nid, tipo="alert", category=item["category"],
+                                              extra={k: item.get(k) for k in ("title", "sub", "at")})
         if not published:
             log("Aviso pendiente:", nid, err)
             return "pending"
@@ -576,7 +609,8 @@ def flush_pending_alerts():
 
 def on_app_notify(message):
     d = message.data
-    threading.Thread(target=notify_app, args=(d.get("category", ""), d.get("text", ""), d.get("id") or f"n{int(time.time() * 1000):x}"),
+    threading.Thread(target=notify_app, args=(d.get("category", ""), d.get("text", ""), d.get("id") or f"n{int(time.time() * 1000):x}",
+                           {k: d.get(k) for k in ("title", "sub", "at")}),
                      daemon=True).start()
 
 
@@ -820,7 +854,7 @@ def on_connect(c, userdata, flags, rc, *extra):
 # ---- Recordatorios desde la app: la skill iaia-recordatoris aplica la operación; aquí solo se reenvía y se confirma ----
 rem_waiters = {}               # opid -> [Event, resultado]
 REM_TIMEOUT_S = 8
-REM_FIELDS = ("op", "rid", "reason", "when_local", "rep", "rev", "enabled", "scope", "snd")
+REM_FIELDS = ("op", "rid", "reason", "when_local", "rep", "rev", "enabled", "scope", "snd", "prio")
 SND_IDS = ("defecte", "campana", "suau", "digital", "melodia", "alerta")
 
 
@@ -863,6 +897,8 @@ def handle_cmd(payload: bytes):
         mid = cmd["id"]
     except Exception:
         return log("Comando ilegible, ignorado")
+    if cmd.get("type") == "push":                                  # suscripciones Web Push: las gestiona el servicio iaia-push, no el puente
+        return
     if cmd.get("type") == "rem":                                   # operaciones de recordatorios desde la app (cola persistente del móvil)
         return do_rem(cmd)
     if cmd.get("type") == "msg_ack":                               # la app confirma que recibió un mensaje voluntario
@@ -945,5 +981,6 @@ while True:
     if m != rem_mtime:                                 # cambió el almacén de recordatorios (por si se perdió el evento del bus)
         rem_mtime = m
         changed = True
+        scan_unconfirmed()
     if changed or hb_n % 10 == 0:                      # y cada 5 min, para que el historial retenido lleve datos técnicos recientes
         hist_publish()
