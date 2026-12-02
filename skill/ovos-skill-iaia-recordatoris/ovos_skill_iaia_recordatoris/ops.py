@@ -26,11 +26,12 @@ def norm_snd(v):
 
 # Importància: (segons entre avisos, segons de límit des de l'hora original). Només es configura des de l'app.
 PRIOS = {"normal": (300, 1200), "important": (180, 900), "molt": (60, 300)}
+SENSE_REPETIR = "no"        # «No important»: es diu una sola vegada, sense escoltar, sense repetir i sense alerta als familiars
 PRIO_TITOL = {"normal": "Recordatori", "important": "Recordatori important", "molt": "Recordatori molt important"}
 
 
 def norm_prio(v):
-    return v if v in PRIOS else "normal"
+    return v if (v in PRIOS or v == SENSE_REPETIR) else "normal"
 MAX_REASON = 200
 
 
@@ -219,6 +220,10 @@ def due_steps(items, now, scale=1.0):
     for it in items:
         if it.get("state") != "awaiting":
             continue
+        if norm_prio(it.get("prio")) == SENSE_REPETIR:       # un sol avís, mai venç ni alerta
+            if it.get("att_idx", -1) < 0:
+                out.append((it, "attempt", 0))
+            continue
         every, limit = (x / scale for x in PRIOS[norm_prio(it.get("prio"))])
         el = (now - dt.datetime.fromisoformat(it["when"])).total_seconds()
         if el >= limit:
@@ -227,7 +232,7 @@ def due_steps(items, now, scale=1.0):
             k = max(0, int(el // every))
             if k > it.get("att_idx", -1):
                 out.append((it, "attempt", k))
-    rank = {"molt": 0, "important": 1, "normal": 2}
+    rank = {"molt": 0, "important": 1, "normal": 2, SENSE_REPETIR: 3}
     out.sort(key=lambda x: (rank[norm_prio(x[0].get("prio"))], x[0]["when"]))
     return out
 

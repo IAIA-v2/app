@@ -469,9 +469,9 @@ async function remFlush(id) {
 const remFlushAll = () => S.devices.forEach(d => remFlush(d.id));
 setInterval(remFlushAll, 10000);
 const SONS = [['defecte', 'So per defecte'], ['campana', 'Campana'], ['suau', 'Suau'], ['digital', 'Digital'], ['melodia', 'Melodia'], ['alerta', 'Alerta']];
-const PRIOS = [['normal', 'Normal', 5, 20], ['important', 'Important', 3, 15], ['molt', 'Molt important', 1, 5]];   // valor, text, avís cada (min), límit (min)
+const PRIOS = [['normal', 'Normal', 5, 20], ['important', 'Important', 3, 15], ['molt', 'Molt important', 1, 5], ['no', 'No important']];   // valor, text, avís cada (min), límit (min)
 const prioTxt = v => (PRIOS.find(p => p[0] === v) || PRIOS[0])[1];
-const prioHint = v => { const p = PRIOS.find(x => x[0] === v) || PRIOS[0]; return `Si no confirmes, la Iaia repeteix l’avís cada ${p[2]} ${p[2] === 1 ? 'minut' : 'minuts'} i, passats ${p[3]} minuts, avisa els familiars.`; };
+const prioHint = v => { const p = PRIOS.find(x => x[0] === v) || PRIOS[0]; if (p[0] === 'no') return 'La Iaia ho diu només el dia i l’hora programats, una sola vegada, i no ho repeteix ni avisa els familiars.'; return `Si no confirmes, la Iaia repeteix l’avís cada ${p[2]} ${p[2] === 1 ? 'minut' : 'minuts'} i, passats ${p[3]} minuts, avisa els familiars.`; };
 let soAudio = null;
 function soPlay(id) {   // vista prèvia al mòbil/ordinador; el so real el reprodueix la Iaia
   try { if (soAudio) soAudio.pause(); soAudio = new Audio('so/' + id + '.wav'); const p = soAudio.play(); if (p && p.catch) p.catch(() => toast('No s’ha pogut reproduir el so.')); } catch (e) { toast('No s’ha pogut reproduir el so.'); }
@@ -551,7 +551,7 @@ function vRem(d) {
   const total = pend.length + adds.length;
   const none = '<p class="hint" style="margin:0">No hi ha recordatoris pendents</p>';
   const stateLbl = i => i.state === 'confirmed' ? '<span class="st ok">✓ Confirmat</span>' : i.state === 'awaiting' ? '<span class="st wait">Pendent de confirmació</span>' : i.state === 'unconfirmed' ? '<span class="st fail">Sense confirmació</span>' : i.state === 'cancelled' ? '<span class="st wait">Cancel·lat</span>' : i.state === 'done' ? '<span class="st ok">✓ Fet</span>' : i.state === 'missed' ? '<span class="st fail">No realitzat</span>' : '<span class="st wait">Acabat</span>';
-  const confInfo = i => (i.attempts ? `Importància: ${prioTxt(i.prio)} · Intents: ${i.attempts}${i.state === 'confirmed' && i.confirmed ? ' · Confirmat a les ' + esc(hhmmCa(i.confirmed)) : ''}` : '');
+  const confInfo = i => (i.attempts ? `Importància: ${prioTxt(i.prio)}${i.prio === 'no' ? '' : ' · Intents: ' + i.attempts}${i.state === 'confirmed' && i.confirmed ? ' · Confirmat a les ' + esc(hhmmCa(i.confirmed)) : ''}` : '');
   const doneLi = i => `<li><div><div class="t av">${esc(dtCa(i.when))}</div>${confInfo(i) ? `<div class="t">${confInfo(i)}</div>` : ''}<div>${i.reason ? esc(i.reason.charAt(0).toUpperCase() + i.reason.slice(1)) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div></div>${stateLbl(i)}</li>`;
   return `${back}${head}${failH}${offline}${form}
     <div class="twocol"><div><h2>Pendents <span class="cnt">${total}</span></h2><div class="panel">${total ? `<ul class="log">${addLi}${pend.map(i => remItemHtml(i, d.id, q)).join('')}</ul>` : none}</div></div>

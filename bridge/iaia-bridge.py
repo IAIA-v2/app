@@ -285,7 +285,7 @@ def reminders_snapshot():
             reason = (raw if i.get("src") == "app" else speak2(raw) or "").strip()      # los de voz se muestran en 2.ª persona
             out.append({"id": i["id"], "when": i["when"], "reason": reason[:200], "state": i["state"], "fired": i.get("fired_at", ""),
                         "rep": i.get("rep") or {"freq": "once"}, "enabled": i.get("enabled", True), "rev": i.get("rev", 1),
-                        "src": i.get("src", "voice"), "snd": i.get("snd") if i.get("snd") in SND_IDS else "defecte", "prio": i.get("prio") if i.get("prio") in ("normal", "important", "molt") else "normal",
+                        "src": i.get("src", "voice"), "snd": i.get("snd") if i.get("snd") in SND_IDS else "defecte", "prio": i.get("prio") if i.get("prio") in ("normal", "important", "molt", "no") else "normal",
                         "attempts": i.get("attempts", 0), "confirmed": i.get("confirmed_at", ""), "alert": bool(i.get("alert_sent")), "series": i.get("series", ""), "start": i.get("start", i["when"])})
         except Exception:
             continue

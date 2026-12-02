@@ -79,4 +79,14 @@ check("missatge", x, "No hem detectat confirmació que el teu familiar hagi atè
 # temps accelerats (prova): x10 -> molt = 6 s
 it, log, al = simulate("molt", {}, scale=10, until=30)
 check("escala x10", ([l[0] for l in log], al[0][0].strftime("%H:%M:%S")), (["10:00", "10:00", "10:00", "10:00", "10:00"], "10:00:30"))
+# --- «No important»: un sol avís, sense repetir ni alerta
+items = [{"id": "n", "when": T0.isoformat(), "state": "pending", "prio": "no", "reason": "x", "rep": {"freq": "once"}}]
+O.fire_due(items, T0, 300)
+st = O.due_steps(items, T0, 1.0)
+check("no important: un intent", [(k, n) for _, k, n in st], [("attempt", 0)])
+O.mark_attempt(items[0], 0, T0); items[0]["state"] = "done"
+check("no important: ja no repeteix", O.due_steps(items, T0 + dt.timedelta(minutes=30), 1.0), [])
+items = [{"id": "n2", "when": T0.isoformat(), "state": "awaiting", "prio": "no", "att_idx": 0, "attempts": 1}]
+check("no important: mai venç (reinici)", O.due_steps(items, T0 + dt.timedelta(hours=3), 1.0), [])
+check("norm_prio accepta no", (O.norm_prio("no"), O.norm_prio("xx")), ("no", "normal"))
 print("OK %d, FALLES %d" % (ok, bad)); sys.exit(1 if bad else 0)

@@ -227,6 +227,21 @@ class IaiaRecordatorisSkill(OVOSSkill):
             O.mark_attempt(it, st[0][2], now)
             self._save()
             snap = dict(it)
+        if snap.get("prio") == O.SENSE_REPETIR:             # «No important»: es tanca ABANS de parlar (mai es repeteix) i no s'escolta
+            with self._lock:
+                x = next((i for i in self.items if i["id"] == iid), None)
+                if x is not None and x.get("state") == "awaiting":
+                    x["state"] = "done"
+                    self._save()
+            LOG.info("iaia-recordatoris: avís %s (no important, un sol avís)", iid)
+            if snap["attempts"] == 1:
+                self._avisa_app(snap)
+            self._so(snap.get("snd"))
+            try:
+                self.speak(P.reminder_sentence(snap.get("reason")), wait=True)
+            except Exception:
+                LOG.exception("iaia-recordatoris: no he pogut dir l'avís %s", iid)
+            return
         listen = self._listen_enabled()
         LOG.info("iaia-recordatoris: avís %s (intent %d, %s, %s)", iid, snap["attempts"], snap.get("prio", "normal"), "escolta" if listen else "sense escolta")
         if snap["attempts"] == 1:
