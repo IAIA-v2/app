@@ -51,7 +51,7 @@ chk("cancel", G.grava(f, cancel=ev, source=src)[:2] == (False, "cancel"))
 for txt, esp in [("sí", "envia"), ("Vale", "envia"), ("d'acord", "envia"), ("Envia'l", "envia"), ("envia", "envia"),
                  ("no", "cancela"), ("cancel·la", "cancela"), ("deixa-ho", "cancela"), ("no l'enviïs", "cancela"),
                  ("torna a gravar", "repeteix"), ("no, torna a gravar-lo", "repeteix"), ("un altre cop", "repeteix"),
-                 ("escolta'l", "escolta"), ("vull escoltar-lo", "escolta"), ("", None), ("avui fa sol", None), ("quina hora és", None), ("Vull enviar un missatge", None), ("vull enviar un missatge de veu", None), ("no sé si enviar-lo ara mateix", "cancela"), ("sí, envia-ho", "envia"), ("si", "envia"), ("endavant", "envia")]:
+                 ("escolta'l", "escolta"), ("vull escoltar-lo", "escolta"), ("", None), ("avui fa sol", None), ("quina hora és", None), ("Vull enviar un missatge", None), ("vull enviar un missatge de veu", None), ("no sé si enviar-lo ara mateix", "cancela"), ("sí, envia-ho", "envia"), ("si", "envia"), ("endavant", "envia"), ("enviar", "envia"), ("En via", "envia"), ("Anbia", "envia"), ("En biol", "envia"), ("Un dia", "envia"), ("Enviar-lo", "envia"), ("bon dia", None), ("hola", None), ("adeu", None), ("vull enviar", None)]:
     chk("decideix %r" % txt, G.decideix(txt) == esp)
 print("OK %d FALLES %d" % (ok, fail))
 sys.exit(1 if fail else 0)

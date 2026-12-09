@@ -6,6 +6,8 @@ Sense dependències d'OVOS: es pot provar fora de la Pi. Tres peces:
   * decideix(text)         -> interpreta la resposta de confirmació (envia / repeteix / escolta / cancel·la).
 Garanties: mai es grava més de MAX_S segons, i si ningú parla en ESPERA_S segons s'acaba sola.
 """
+import difflib
+import difflib
 import re
 import subprocess
 import time
@@ -162,5 +164,21 @@ def decideix(text):
     if te(_CANCELA) or "no" in t.split():
         return "cancela"
     if len(t.split()) <= MAX_PARAULES_ENVIA and any(" " + _norm(x) + " " in pad for x in _ENVIA):
+        return "envia"
+    return _difusa(t)
+
+
+_NO_CONFIRMA = ("vull", "missatge", "audio", "hora", "temps", "quin", "quina")
+_ARRELS = ("envia", "enviar", "enviael", "enviarlo", "enviaho")
+
+
+def _difusa(t):
+    """El STT sol deformar «envia» (En via, Anbia, En biol, Un dia...): amb una resposta MOLT curta que s'hi assembla, s'envia.
+    Mai amb frases que semblin una altra ordre (vull, missatge, hora...)."""
+    ws = t.split()
+    if not ws or len(ws) > 3 or any(w in _NO_CONFIRMA for w in ws):
+        return None
+    j = "".join(ws)
+    if any(difflib.SequenceMatcher(None, j, r).ratio() >= 0.58 for r in _ARRELS):
         return "envia"
     return None
