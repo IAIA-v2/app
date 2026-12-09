@@ -346,3 +346,19 @@ Camp opcional `snd` a les operacions `add`/`edit` (`cmd {type:"rem"}`) i a cada 
 ### 4.2 octies — Importància i confirmació per veu
 
 `prio` (`normal|important|molt`) a `add`/`edit` i a cada element de `history.reminders.items`, amb `attempts`, `confirmed` (hora) i `alert`. Estats nous: `awaiting` (Pendent de confirmació), `confirmed`, `unconfirmed` (Sense confirmació). Temps (des de l'hora original, sense deriva): molt = cada 1 min, límit 5; important = cada 3, límit 15; normal = cada 5, límit 20. En cada intent la Pi fa so + motiu + pregunta + escolta curta; si la resposta és una confirmació clara, diu «D'acord, recordatori confirmat.» i para. Al límit: una sola alerta (`messages`, `type:"alert"`, `category:"reminder"`, `sub:"unconfirmed"`, `title`, `at`, id `rcu-<id>`). Cada aparició d'un recurrent té el seu estat. Sense topics ni ACL nous.
+
+### 4.2 nonies — Mensajes de voz (audio) app ⇄ IAIA
+
+Sin topics ni ACL nuevos: se usa `cmd` (app→Pi) y `ack` (Pi→app). Los audios se guardan en la Raspberry (`~/.local/share/iaia-audio/`, permisos 700/600, no públicos); en MQTT solo viajan en base64 por trozos y **nunca** dentro de `history`.
+
+**Subida (app→Pi)**, un `cmd` por trozo (36000 bytes brutos ≈ 48 KB base64):
+`{type:"audio", id, i, n, size, sha, data, mime, dur, from, ts}` — `sha` = SHA-256 hex del fichero completo. `{type:"audio", op:"status", id}` pregunta qué trozos faltan.
+Respuesta: `ack {id, stage:"audio", ok:true, state:"received", dur[, dup:true]}` o `{ok:false, error, msg}` con `error` ∈ `invalid|too_big|corrupt|empty|too_long|busy|conflict|desactivat|incomplet(missing:[…])|desconegut`.
+
+**Descarga (app←Pi)**: `cmd {type:"audio_get", id:<req>, aid[, need:[i…]]}` → `ack {id:<req>, stage:"audio_data", aid, i, n, data, sha, size, mime, ok}`; error `no_existeix`.
+
+**Historial**: ítem `{id, kind:"audio", dir:"in"|"out", text:"Missatge de veu", from, dur, size, mime:"audio/mp4", state, t}`. Cuenta en el cupo de mensajes (30 / 7 días); al podarse el ítem se borra el fichero.
+
+**Límites**: 60 s (+1,5 s), mínimo 0,5 s, 900 KB, ≤30 trozos, 6 subidas en curso, staging 10 min. Entrada webm/ogg/mp4/wav/mp3 (por magic bytes) → m4a AAC mono. `id` válido `^[A-Za-z0-9_-]{6,48}$`.
+**Desactivar**: crear `~/.local/share/iaia-audio/audio_off` (o `audio.enabled:false` en la config del puente). Ids `e2e-*` no se publican en el historial.
+**Reproducción en IAIA**: bus `iaia.audio.play`→`accepted`→`played`; se anuncia el remitente, se silencia el micro (`mycroft.mic.mute/unmute`) y se reproduce el audio original (`pw-play --volume 0.30`), con candado compartido `mic.lock`. Grabación desde el micro de IAIA (`iaia.audio.out`): pendiente.

@@ -40,6 +40,7 @@ from ovos_workshop.decorators import intent_handler
 from ovos_workshop.skills import OVOSSkill
 
 from . import confirm as CF
+from . import miclock as ML
 from . import ops as O
 from . import parser as P
 
@@ -187,7 +188,10 @@ class IaiaRecordatorisSkill(OVOSSkill):
             except queue.Empty:
                 continue
             try:
-                self._intent(iid)
+                with ML.hold(timeout=100) as got:         # micròfon/altaveu compartit amb els missatges de veu i les trucades
+                    if not got:
+                        LOG.warning("iaia-recordatoris: el micròfon segueix ocupat; l'avís %s es fa igualment", iid)
+                    self._intent(iid)
             except Exception:
                 LOG.exception("iaia-recordatoris: error en l'avís %s", iid)
             finally:

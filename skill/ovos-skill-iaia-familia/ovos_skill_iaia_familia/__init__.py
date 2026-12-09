@@ -24,15 +24,35 @@ Mensajes del bus (todos con data {"id": ...}):
   iaia.familia.reply     (skill -> puente)   data: ok, text ("" si no hubo respuesta), error
 """
 import collections
+import os
+import re
+import subprocess
+import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 
 from ovos_bus_client.message import Message
 from ovos_workshop.decorators import intent_handler
 from ovos_workshop.skills import OVOSSkill
 
+from . import miclock as ML
+
 PENDING_TTL_S = 60
+
+
+def _norm(s):
+    s = unicodedata.normalize("NFKD", (s or "").lower())
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", s)).strip()
+AUDIO_DIR = os.path.expanduser("~/.local/share/iaia-audio")     # missatges de veu (els gestiona el pont; mode 700)
+AUDIO_FILES = os.path.join(AUDIO_DIR, "files")
+AUDIO_OFF = os.path.join(AUDIO_DIR, "audio_off")                # interruptor: si existeix, els missatges de veu estan desactivats
+AUDIO_VOLUME = "0.30"          # volum de la veu real del familiar (només d'aquest so; l'altaveu no es toca). La veu de la Iaia és 0.22
+AUDIO_MAX_PLAY_S = 75          # tall de seguretat de la reproducció (el límit de l'àudio és 60 s)
+AUDIO_LOCK_WAIT_S = 150        # espera màxima per al micròfon/altaveu (un recordatori en curs pot trigar ~1 min)
+AUDIO_MAX_PENDING = 5
 APP_SENT_WAIT_S = 15      # el puente tarda hasta ~5 s esperando a la app, más la publicación
 
 
@@ -44,6 +64,152 @@ class IaiaFamiliaSkill(OVOSSkill):
         self._sending = threading.Lock()
         self._sent_waiters = {}                         # id del mensaje -> [Event, datos]
         self.add_event("iaia.app.sent", self.handle_app_sent)
+        # missatges de veu (app -> Iaia): anunci breu + reproducció de l'àudio original, sense Piper ni transcripció
+        self._aud_lock = threading.Lock()
+        self._aud_seen = collections.OrderedDict()      # id -> hora: un àudio mai se sent dues vegades
+        self._aud_cancel = {}                           # id -> Event
+        self._aud_proc = None
+        self.add_event("iaia.audio.play", self.handle_audio_play)
+        self.add_event("iaia.audio.cancel", self.handle_audio_cancel)
+        self.add_event("mycroft.stop", self._on_global_stop)
+
+    def _is_stt_hallucination(self, text):
+        """Whisper, cuando oye silencio, a veces «dicta» una frase de su initial_prompt (o la pregunta que IAIA acaba de
+        hacer). Eso no es lo que ha dicho la persona: se descarta."""
+        try:
+            prompt = (self.config_core.get("stt", {}).get("ovos-stt-plugin-fasterwhisper", {}) or {}).get("initial_prompt", "") or ""
+        except Exception:
+            prompt = ""
+        known = {_norm(p) for p in re.split(r"(?<=[.?!])\s+", prompt) if p.strip()}
+        known.add(_norm("Quin missatge vols enviar?"))
+        known.discard("")
+        return _norm(text) in known
+
+    # ---- Missatges de veu: reproduir el de la família ----
+    def _audio_on(self):
+        return not os.path.exists(AUDIO_OFF)
+
+    def handle_audio_play(self, message):
+        d = message.data
+        aid, name = str(d.get("id", "")), " ".join(str(d.get("from", "")).split())[:30]
+        real = os.path.realpath(str(d.get("path", "")))
+        if not self._audio_on() or not aid or not real.startswith(AUDIO_FILES + os.sep) or not os.path.isfile(real):
+            return                                        # sense «accepted»: el pont deixa l'àudio sense reproduir
+        with self._aud_lock:
+            if aid in self._aud_seen or len(self._aud_cancel) >= AUDIO_MAX_PENDING:
+                return
+            self._aud_seen[aid] = time.time()
+            while len(self._aud_seen) > 100:
+                self._aud_seen.popitem(last=False)
+            ev = self._aud_cancel[aid] = threading.Event()
+        self._emit("iaia.audio.accepted", id=aid)
+        threading.Thread(target=self._audio_worker, args=(aid, name, real, ev), name="iaia-audio-play", daemon=True).start()
+
+    def handle_audio_cancel(self, message):
+        ev = self._aud_cancel.get(str(message.data.get("id", "")))
+        if ev:
+            ev.set()
+        self._kill_audio()
+
+    def _on_global_stop(self, message):
+        for ev in list(self._aud_cancel.values()):
+            ev.set()
+        self._kill_audio()
+
+    def _kill_audio(self):
+        p = self._aud_proc
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+
+    def _mic_mute(self):
+        """Silencia el micròfon mentre sona l'àudio (que no activi «Yaya»). Només si sabem que no ho estava ja."""
+        try:
+            r = self.bus.wait_for_response(Message("mycroft.mic.get_status"), "mycroft.mic.get_status.response", timeout=2)
+            if r is None or r.data.get("muted"):
+                return False
+            self.bus.emit(Message("mycroft.mic.mute"))
+            return True
+        except Exception:
+            return False
+
+    def _mic_unmute(self):
+        try:
+            self.bus.emit(Message("mycroft.mic.unmute"))
+        except Exception:
+            pass
+
+    def _play_file(self, path, ev):
+        """Descodifica l'àudio a wav i el toca amb pw-play (o aplay). Torna (ok, error). Mai més de AUDIO_MAX_PLAY_S."""
+        fd, wav = tempfile.mkstemp(suffix=".wav", prefix="iaia-aud-")
+        os.close(fd)
+        try:
+            r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", path, "-ac", "1", "-ar", "22050", wav],
+                               capture_output=True, timeout=30)
+            if r.returncode != 0:
+                return False, "no es pot descodificar"
+            for cmd in (["pw-play", "--volume", AUDIO_VOLUME, wav], ["aplay", "-q", wav]):
+                try:
+                    self._aud_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    break
+                except FileNotFoundError:
+                    continue
+            else:
+                return False, "no hi ha reproductor"
+            end = time.time() + AUDIO_MAX_PLAY_S
+            while self._aud_proc.poll() is None:
+                if ev.is_set() or time.time() > end:
+                    self._kill_audio()
+                    return False, "aturat"
+                time.sleep(0.2)
+            return self._aud_proc.returncode == 0, "" if self._aud_proc.returncode == 0 else "error de reproducció"
+        except subprocess.TimeoutExpired:
+            return False, "massa lent"
+        finally:
+            self._aud_proc = None
+            try:
+                os.remove(wav)
+            except OSError:
+                pass
+
+    def _audio_worker(self, aid, name, path, ev):
+        ok, err = False, ""
+        muted = False
+        watchdog = None
+        try:
+            with ML.hold(timeout=AUDIO_LOCK_WAIT_S, cancel=ev) as got:
+                if not got:
+                    err = "ocupat"
+                    return
+                if ev.is_set() or not self._audio_on():
+                    err = "cancel·lat"
+                    return
+                de = ("d'" + name if name[:1].lower() in "aeiouàèéíòóú" else "de " + name) if name else "d'un familiar"
+                self.speak(f"Tens un missatge de veu {de}.", wait=True)
+                if ev.is_set():
+                    err = "cancel·lat"
+                    return
+                time.sleep(0.3)
+                muted = self._mic_mute()
+                if muted:
+                    watchdog = threading.Timer(AUDIO_MAX_PLAY_S + 30, self._mic_unmute)
+                    watchdog.daemon = True
+                    watchdog.start()
+                ok, err = self._play_file(path, ev)
+                time.sleep(0.8)                            # la cua de l'altaveu no ha d'entrar al micròfon
+        except Exception as e:
+            self.log.exception("Error reproduint el missatge de veu")
+            ok, err = False, str(e)[:100]
+        finally:
+            if muted:
+                self._mic_unmute()
+            if watchdog:
+                watchdog.cancel()
+            self._aud_cancel.pop(aid, None)
+            self._emit("iaia.audio.played", id=aid, ok=ok, error=err)
+            self.log.info("Missatge de veu %s: %s", aid, "reproduït" if ok else "no reproduït (" + err + ")")
 
     def _emit(self, name, **data):
         self.bus.emit(Message(name, data))
@@ -72,6 +238,8 @@ class IaiaFamiliaSkill(OVOSSkill):
             return                       # alguien dijo la frase sin que haya una llamada pendiente: no hacer nada
         mid, (text, _) = self._pending.popitem(last=False)
         self._emit("iaia.familia.started", id=mid)
+        lk = ML.hold(timeout=AUDIO_LOCK_WAIT_S)       # micròfon/altaveu: no es barreja amb un missatge de veu ni un recordatori
+        lk.__enter__()
         try:
             self.speak(text, wait=True)
             self._emit("iaia.familia.spoken", id=mid)
@@ -79,11 +247,16 @@ class IaiaFamiliaSkill(OVOSSkill):
             # Diálogo vacío = solo abre el micrófono. num_retries=0: un único intento, sin reinsistir.
             reply = self.get_response(num_retries=0, message=message)
             reply = (reply or "").strip()
+            if reply and self._is_stt_hallucination(reply):
+                self.log.info("Resposta descartada: coincideix amb el initial_prompt del STT (al·lucinació): %s", reply[:60])
+                reply = ""
             self.log.info("Respuesta a la familia %s: %s", mid, reply[:80] if reply else "(ninguna)")
             self._emit("iaia.familia.reply", id=mid, ok=True, text=reply)
         except Exception as e:
             self.log.exception("Error en la llamada de la familia")
             self._emit("iaia.familia.reply", id=mid, ok=False, error=str(e))
+        finally:
+            lk.__exit__(None, None, None)
 
     # ---- Mensajes voluntarios de la persona mayor hacia la app (issue #7) ----
     def handle_app_sent(self, message):
@@ -96,10 +269,15 @@ class IaiaFamiliaSkill(OVOSSkill):
     def handle_missatge(self, message):
         if not self._sending.acquire(blocking=False):   # ya hay un envío en curso: no duplicar
             return
+        lk = ML.hold(timeout=AUDIO_LOCK_WAIT_S)
+        lk.__enter__()
         try:
             self.speak("Quin missatge vols enviar?", wait=True)
             # Diálogo vacío = solo abre el micro; num_retries=0: un único intento, sin exigir «yaya».
             text = (self.get_response(num_retries=0, message=message) or "").strip()
+            if text and self._is_stt_hallucination(text):
+                self.log.info("Missatge voluntari: descartat, coincideix amb el initial_prompt del STT (al·lucinació): %s", text[:60])
+                text = ""
             if not text or not any(ch.isalnum() for ch in text):
                 self.log.info("Missatge voluntari: no s'ha detectat veu, no s'envia res")
                 self.speak("No he sentit cap missatge, així que no he enviat res.", wait=True)
@@ -128,5 +306,6 @@ class IaiaFamiliaSkill(OVOSSkill):
                 pass
         finally:
             self._sent_waiters.pop(mid if "mid" in locals() else "", None)
+            lk.__exit__(None, None, None)
             self._sending.release()
 

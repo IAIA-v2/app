@@ -57,6 +57,7 @@ const S = {
   rem: store.load('rem', {}),                         // {id: {upd, items}} recordatoris reals de la Pi (nomes consulta)
   remq: store.load('remq', {}),                       // {id: [operacions de recordatoris pendents de sincronitzar]} (cua persistent al mòbil)
   remfail: store.load('remfail', {}),                 // {id: [{opid, text, msg}]} operacions que la Iaia ha rebutjat (es mostren fins que l'usuari les tanca)
+  audq: store.load('audq', {}),                       // {id: [missatges de veu pendents d'enviar a la Iaia]} (els àudios són a IndexedDB)
   remui: null, remdlg: null,                          // formulari obert / diàleg de confirmació (no es desen)
   status: {},                                         // {id: {online, ts}}
   pings: {},                                          // {id: [{t, ms, ok, bus, ver, err}]} (solo en memoria)
@@ -116,6 +117,8 @@ class Demo {
     if (!this.isOn(id)) throw new Error('El dispositiu es va desconnectar abans de parlar.');
     cb('said'); demoSpeak(text);
   }
+  async audSend(id, e, blob, onProg) { if (!this.isOn(id)) throw new Error('offline'); onProg && onProg([1, 1]); await sleep(600); return { ok: true, state: 'received' }; }
+  async audGet(id, aid) { const b = await audBlob.get('cache', aid); if (!b) throw new Error('Aquest àudio ja no està disponible.'); return b; }
 }
 
 /* ---------- transporte MQTT (real) ---------- */
@@ -139,7 +142,7 @@ class Mqtt {
     try { await loadMqttLib(); } catch (e) { setConn('err', e.message); return; }
     this.c = window.mqtt.connect(s.url, { username: s.user || undefined, password: s.pass || undefined,
       clientId: 'iaia-pwa-' + uid(), reconnectPeriod: 3000, connectTimeout: 8000, clean: true });
-    this.c.on('connect', () => { this.connected = true; setConn('ok'); S.devices.forEach(d => this.watch(d.id)); setTimeout(remFlushAll, 1500); });
+    this.c.on('connect', () => { this.connected = true; setConn('ok'); S.devices.forEach(d => this.watch(d.id)); setTimeout(() => { remFlushAll(); audFlushAll(); }, 1500); });
     this.c.on('close', () => { this.connected = false; setConn('off', 'Sense connexió amb el broker'); });
     this.c.on('error', e => setConn('err', e.message || 'Error de connexió'));
     this.c.on('message', (topic, payload) => this.onMsg(topic, payload));
@@ -154,12 +157,15 @@ class Mqtt {
       const o = { online: !!j.online, ts: j.ts ? j.ts * 1000 : Date.now() };
       if (j.sys && typeof j.sys === 'object') { S.sys[id] = j.sys; store.save('sys', S.sys); }   // el «offline» del Last Will no porta dades: es conserven les últimes
       setStatus(id, o);
-      if (o.online) remFlush(id);
+      if (o.online) { remFlush(id); audFlush(id); }
     }
     if (kind === 'ack' && this.pending.has(j.id)) this.pending.get(j.id)(j);
     if (kind === 'history' && Array.isArray(j.items)) {        // historial común (retenido): lo ven todos los familiares con esta Iaia
+      const prevIds = new Set((S.hist[id] || []).map(i => i.id)), had = (S.hist[id] || []).length > 0;
       S.hist[id] = j.items.filter(i => i && i.id && typeof i.text === 'string');
       store.save('hist', S.hist);
+      if (had && S.hist[id].some(i => i.kind === 'audio' && i.dir === 'out' && !prevIds.has(i.id))) toast('🎤 Nou missatge de veu de la Iaia');
+      audGC();
       if (j.sys && j.sys.ts && (!S.sys[id] || j.sys.ts > (S.sys[id].ts || 0))) { S.sys[id] = j.sys; store.save('sys', S.sys); }
       if (j.reminders && Array.isArray(j.reminders.items)) { S.rem[id] = j.reminders; store.save('rem', S.rem); }
       refresh();
@@ -181,6 +187,53 @@ class Mqtt {
       const to = setTimeout(() => { this.pending.delete(op.id); rej(new Error('timeout')); }, 12000);
       this.pending.set(op.id, j => { if (j.stage !== 'rem') return; clearTimeout(to); this.pending.delete(op.id); res(j); });
       this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify(Object.assign({}, op, { type: 'rem', ts: Math.floor(Date.now() / 1000), from: S.settings.name || '' })), { qos: 1 });
+    });
+  }
+  audWait(aid, ms) {   // espera l'ack final de la pujada d'un àudio (null si no arriba)
+    return new Promise(res => {
+      const to = setTimeout(() => { this.pending.delete(aid); res(null); }, ms);
+      this.pending.set(aid, j => { if (j.stage !== 'audio') return; clearTimeout(to); this.pending.delete(aid); res(j); });
+    });
+  }
+  async audSend(id, e, blob, onProg) {   // puja l'àudio per trossos (cmd) i espera que la Iaia el doni per rebut; reenviaments segurs (la Iaia ignora duplicats)
+    if (!this.connected) throw new Error('offline');
+    const buf = new Uint8Array(await blob.arrayBuffer()), sha = await sha256hex(buf), n = Math.max(1, Math.ceil(buf.length / AUD_CHUNK));
+    const all = [...Array(n).keys()];
+    const pub = i => new Promise((ok, ko) => this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify({ type: 'audio', id: e.id, i, n, size: buf.length, sha, mime: e.mime, dur: e.dur, from: e.from || '', ts: Math.floor(Date.now() / 1000), data: b64(buf.subarray(i * AUD_CHUNK, (i + 1) * AUD_CHUNK)) }), { qos: 1 }, err => err ? ko(err) : ok()));
+    let todo = all;
+    for (let round = 0; round < 4; round++) {
+      const ackP = this.audWait(e.id, 25000);
+      try { for (const i of todo) { await pub(i); onProg && onProg([i + 1, n]); } } catch (err) { this.pending.delete(e.id); throw err; }
+      let a = await ackP;
+      if (!a) {   // sense ack: es pregunta què falta
+        const q = this.audWait(e.id, 8000);
+        this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify({ type: 'audio', op: 'status', id: e.id }), { qos: 1 });
+        a = await q;
+      }
+      if (a && a.ok) return a;
+      if (a && a.error === 'incomplet' && Array.isArray(a.missing)) { todo = a.missing; continue; }
+      if (!a || a.error === 'desconegut') { todo = all; continue; }
+      const er = new Error(a.msg || 'La Iaia no ha pogut rebre l’àudio.'); er.perm = a.error !== 'busy'; throw er;
+    }
+    throw new Error('La Iaia no ha confirmat la recepció.');
+  }
+  audGet(id, aid) {   // demana un àudio de l'historial (la Iaia el serveix per trossos pel topic ack) i el torna com a Blob verificat
+    if (!this.connected) return Promise.reject(new Error('Sense connexió amb el broker.'));
+    return new Promise((res, rej) => {
+      const rid = 'g' + uid() + uid(), got = new Map(); let n = 0, sha = '', mime = 'audio/mp4', tries = 0, to, done = false;
+      const end = (fn, v) => { if (done) return; done = true; clearTimeout(to); this.pending.delete(rid); fn(v); };
+      const ask = need => this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify({ type: 'audio_get', id: rid, aid, need, ts: Math.floor(Date.now() / 1000) }), { qos: 1 });
+      const arm = () => { clearTimeout(to); to = setTimeout(() => { if (++tries > 3) return end(rej, new Error('L’àudio no ha arribat. Torna-ho a provar.')); ask(n ? [...Array(n).keys()].filter(i => !got.has(i)) : undefined); arm(); }, 8000); };
+      this.pending.set(rid, async j => {
+        if (done || j.stage !== 'audio_data') return;
+        if (j.ok === false) return end(rej, Object.assign(new Error(j.msg || 'Aquest àudio ja no està disponible.'), { code: j.error }));
+        got.set(j.i, j.data); n = j.n; sha = j.sha || ''; mime = j.mime || mime; arm();
+        if (got.size < n) return;
+        const parts = [...Array(n).keys()].map(i => unb64(got.get(i))), blob = new Blob(parts, { type: mime });
+        if (sha && window.crypto && crypto.subtle && (await sha256hex(new Uint8Array(await blob.arrayBuffer()))) !== sha) return end(rej, new Error('L’àudio ha arribat malmès. Torna-ho a provar.'));
+        end(res, blob);
+      });
+      ask(); arm();
     });
   }
   async pair(code) {
@@ -301,7 +354,7 @@ function vHome() {
 }
 
 function stateLabel(st) {
-  return { sending: ['Enviant…', 'wait'], sent: ['Enviat', 'wait'], delivered: ['Rebut', 'wait'], said: ['✓ Dit', 'ok'], spoken: ['Dit', 'wait'], listening: ['👂 Escoltant…', 'wait'], replied: ['💬 Ha respost', 'ok'], incoming: ['💌 De la Iaia', 'ok'], alert: ['', ''], noreply: ['Sense resposta', 'fail'], failed: ['✗ Ha fallat', 'fail'] }[st] || ['', ''];
+  return { sending: ['Enviant…', 'wait'], sent: ['Enviat', 'wait'], delivered: ['Rebut', 'wait'], said: ['✓ Dit', 'ok'], spoken: ['Dit', 'wait'], listening: ['👂 Escoltant…', 'wait'], replied: ['💬 Ha respost', 'ok'], incoming: ['💌 De la Iaia', 'ok'], alert: ['', ''], noreply: ['Sense resposta', 'fail'], failed: ['✗ Ha fallat', 'fail'], a_pending: ['Pendent d’enviar', 'wait'], a_sending: ['Enviant…', 'wait'], a_received: ['Rebut per la Iaia', 'wait'], a_played: ['✓ Reproduït', 'ok'], a_sent: ['Enviat a la família', 'ok'], a_failed: ['✗ Ha fallat', 'fail'] }[st] || ['', ''];
 }
 const AVIS = { timer: ['⏰', 'Temporitzador'], reminder: ['📅', 'Recordatori'], system: ['⚠️', 'Alerta del sistema'] };   // avisos automàtics de la Iaia
 const HIST_TTL_MS = 7 * 86400000, HIST_MAX = 30;   // últimos 30 mensajes, caducidad de 7 días
@@ -314,8 +367,8 @@ function histState(h) {
 // Historial del grupo familiar de esta Iaia: el que publica la Pi + lo que este móvil tiene en curso (se unen por id)
 function timeline(id) {
   const now = Date.now(), by = new Map(), FINAL = ['replied', 'noreply', 'failed', 'said', 'incoming', 'alert'];
-  (S.hist[id] || []).forEach(h => by.set(h.id, { mid: h.id, text: h.text, t: (h.t || 0) * 1000, state: histState(h), ask: h.kind === 'call', reply: h.reply, err: h.err, source: h.source || '', from: h.from || '', cat: h.category || '' }));
-  (S.logs[id] || []).forEach(l => { const o = by.get(l.mid); if (!o) by.set(l.mid, l); else if (!FINAL.includes(l.state)) o.state = l.state; });
+  (S.hist[id] || []).forEach(h => h.kind === 'audio' ? by.set(h.id, { mid: h.id, text: 'Missatge de veu', t: (h.t || 0) * 1000, state: audState(h), aud: { dir: h.dir === 'out' ? 'out' : 'in', dur: h.dur || 0 }, from: h.from || '', err: h.err || '', source: '', cat: '' }) : by.set(h.id, { mid: h.id, text: h.text, t: (h.t || 0) * 1000, state: histState(h), ask: h.kind === 'call', reply: h.reply, err: h.err, source: h.source || '', from: h.from || '', cat: h.category || '' }));
+  (S.logs[id] || []).forEach(l => { const o = by.get(l.mid); if (!o) by.set(l.mid, l); else if (!l.aud && !FINAL.includes(l.state)) o.state = l.state; });
   return [...by.values()].filter(e => e.cat !== 'system' && e.cat !== 'reminder' && now - e.t < HIST_TTL_MS).sort((a, b) => b.t - a.t).slice(0, HIST_MAX);
 }
 function whoHtml(m) {
@@ -328,6 +381,7 @@ function logHtml(id) {
   if (!l.length) return '<p class="hint">Encara no hi ha missatges de la família amb aquesta Iaia.</p>';
   return `<ul class="log">${l.map(m => { const [lab, cls] = stateLabel(m.state);
     const av = AVIS[m.cat];
+    if (m.aud) return audItemHtml(m, id, lab, cls);
     return `<li${av ? ` class="avis avis-${m.cat}"` : ''}><div>${m.source === 'iaia_voluntary' ? '<div class="t">Missatge enviat voluntàriament des d\'IAIA</div>' : ''}${av ? `<div class="t av">${av[0]} ${av[1]}</div>` : ''}<div>${m.ask ? '📞 ' : ''}${esc(m.text)}</div><div class="t">${whoHtml(m)}${hhmm(m.t)}${m.err ? ' · ' + esc(m.err) : ''}</div>${m.reply ? `<div class="reply">${esc(m.reply)}</div>` : ''}</div><span class="st ${cls}">${lab}</span></li>`; }).join('')}</ul>`;
 }
 function pingHtml(id) {
@@ -354,8 +408,10 @@ function vDev(d) {
       <div id="pingres">${pingHtml(d.id)}</div></div>
     <div class="panel"><label for="msg" style="margin-top:0">Missatge perquè ho digui en veu alta</label>
       <div class="msgbox"><textarea id="msg" maxlength="300">Hello World</textarea>
+        <button class="mic vm" id="vmic" data-act="vmtoggle" type="button" aria-label="Grava un missatge de veu per a la Iaia" title="Grava un missatge de veu per a la Iaia"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
         <button class="mic" id="mic" data-act="vtoggle" type="button" aria-label="Dicta el missatge amb la veu" title="Dicta el missatge amb la veu"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div>
       <div class="vbar" id="vbar" hidden aria-live="polite"></div>
+      <div class="vbar" id="vmbar" hidden aria-live="polite"></div>
       <div class="row"><span class="hint" style="margin:0">Ho dirà amb la veu de la Iaia, tal com ho escriguis. Millor en català.</span><span class="count" id="cnt">11/300</span></div>
       <div class="chips">${PRESETS.map(p => `<button class="chip" data-act="preset" data-t="${esc(p)}">${esc(p)}</button>`).join('')}</div>
       <button class="btn block" id="call" data-act="call" ${o ? '' : 'disabled'}>📞 Truca i espera resposta</button>
@@ -467,7 +523,7 @@ async function remFlush(id) {
   } finally { remBusy[id] = false; }
 }
 const remFlushAll = () => S.devices.forEach(d => remFlush(d.id));
-setInterval(remFlushAll, 10000);
+setInterval(() => { remFlushAll(); audFlushAll(); }, 10000);
 const SONS = [['defecte', 'So per defecte'], ['campana', 'Campana'], ['suau', 'Suau'], ['digital', 'Digital'], ['melodia', 'Melodia'], ['alerta', 'Alerta']];
 const PRIOS = [['normal', 'Normal', 5, 20], ['important', 'Important', 3, 15], ['molt', 'Molt important', 1, 5], ['no', 'No important']];   // valor, text, avís cada (min), límit (min)
 const prioTxt = v => (PRIOS.find(p => p[0] === v) || PRIOS[0])[1];
@@ -618,7 +674,7 @@ function vSet() {
 const app = $('#app');
 const hash = () => location.hash.slice(1) || 'inicio';
 function render(keep) {
-  voiceAbort();
+  voiceAbort(); vmAbort();
   const h = hash(); let html;
   if (h === 'nuevo') html = vAdd();
   else if (h === 'ajustes') html = vSet();
@@ -627,6 +683,7 @@ function render(keep) {
   else if (h.startsWith('r-') && dev(h.slice(2))) html = vRem(dev(h.slice(2)));
   else html = vHome();
   app.innerHTML = html + tabbar(h);
+  if (h.startsWith('d-') && dev(h.slice(2))) audWarm(h.slice(2)).then(audPaint);
   if (!keep) window.scrollTo(0, 0);
 }
 function refresh() {   // actualizaciones en vivo sin tocar lo que el usuario está escribiendo
@@ -739,6 +796,7 @@ function voiceListen() {   // engega una sessió d'escolta; si el navegador la t
   return true;
 }
 function voiceStart() {
+  if (vm.st === 'rec' || vm.st === 'ask') vmAbort();
   if (voice.st === 'rec' || voice.st === 'proc') return;
   const ta = $('#msg'); if (!ta) return;
   if (!speechCtor()) return voiceSet('err', VOICE_ERR.unsupported);
@@ -839,6 +897,13 @@ const actions = {
   async install() { if (deferredInstall) { deferredInstall.prompt(); deferredInstall = null; render(); } },
   preset(el) { const ta = $('#msg'); ta.value = el.dataset.t; $('#cnt').textContent = ta.value.length + '/300'; },
   vtoggle() { voice.st === 'rec' ? voiceStop() : voiceStart(); },
+  vmtoggle() { vm.st === 'rec' ? vmStop() : vmStart(); },
+  vmsend() { vmSend(hash().slice(2)); },
+  vmredo() { vmStart(); },
+  vmcancel() { vmAbort(); },
+  aplay(el) { audToggle(hash().slice(2), el.dataset.aid); },
+  audretry(el) { const id = hash().slice(2), e = (S.audq[id] || []).find(x => x.id === el.dataset.aid); if (e) { e.st = 'pending'; e.err = ''; setLogState(id, e.id, 'a_pending'); saveAudq(); refresh(); audFlush(id); } },
+  audiscard(el) { audDiscard(hash().slice(2), el.dataset.aid); },
   vstart() { voiceStart(); },
   vcancel() { voiceAbort(); voiceUI(); },
   vclear() { const ta = $('#msg'); if (ta) { ta.value = ''; $('#cnt').textContent = '0/300'; } voice.last = ''; voiceSet('idle'); },
@@ -852,7 +917,7 @@ const actions = {
   del(el) {
     if (!el.dataset.sure) { el.dataset.sure = 1; el.textContent = 'Prem una altra vegada per confirmar'; return; }
     const id = hash().slice(2); S.tr.unwatch(id);
-    S.devices = S.devices.filter(d => d.id !== id); delete S.logs[id]; delete S.hist[id]; store.save('hist', S.hist); saveDevices(); saveLogs();
+    (S.audq[id] || []).forEach(e => audBlob.del('out', e.id)); delete S.audq[id]; saveAudq(); S.devices = S.devices.filter(d => d.id !== id); delete S.logs[id]; delete S.hist[id]; store.save('hist', S.hist); saveDevices(); saveLogs();
     location.hash = 'inicio'; toast('Dispositiu eliminat');
   },
   method(el) { S.add = Object.assign(S.add, { method: el.dataset.m, step: 2, err: '', code: '', busy: false }); render(); },
@@ -913,7 +978,225 @@ app.addEventListener('input', e => {
   }
 });
 window.addEventListener('hashchange', () => render());
-document.addEventListener('visibilitychange', () => { if (document.hidden && (voice.st === 'rec' || voice.st === 'proc')) { voiceAbort(); voiceUI(); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && (voice.st === 'rec' || voice.st === 'proc')) { voiceAbort(); voiceUI(); }
+  if (document.hidden && (vm.st === 'rec' || vm.st === 'ask')) { vmAbort(); toast('Gravació cancel·lada'); }
+});
+
+
+/* ---------- missatges de veu: gravació, cua d'enviament, descàrrega i reproductor ---------- */
+const AUD_MAX_S = 60, AUD_MIN_S = 1, AUD_CHUNK = 36000;
+function b64(u8) { let t = ''; for (let i = 0; i < u8.length; i += 0x8000) t += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(t); }
+function unb64(t) { const b = atob(t), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+async function sha256hex(u8) {
+  if (!(window.crypto && crypto.subtle)) throw new Error('Aquest navegador no permet enviar àudios (cal HTTPS).');
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', u8))].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+const fmtDur = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const audMem = new Map();   // només si IndexedDB no funciona (mode privat…)
+const idb = (() => {
+  let p; const open = () => p || (p = new Promise((ok, ko) => { const r = indexedDB.open('iaia-audio', 1); r.onupgradeneeded = () => { r.result.createObjectStore('out'); r.result.createObjectStore('cache'); }; r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); }));
+  const tx = async (st, mode, fn) => { const db = await open(); return new Promise((ok, ko) => { const t = db.transaction(st, mode); const q = fn(t.objectStore(st)); t.oncomplete = () => ok(q && q.result); t.onerror = t.onabort = () => ko(t.error); }); };
+  return { get: (s, k) => tx(s, 'readonly', o => o.get(k)), put: (s, k, v) => tx(s, 'readwrite', o => o.put(v, k)), del: (s, k) => tx(s, 'readwrite', o => o.delete(k)), keys: s => tx(s, 'readonly', o => o.getAllKeys()) };
+})();
+const audBlob = {
+  async get(st, k) { try { return (await idb.get(st, k)) || audMem.get(st + k) || null; } catch { return audMem.get(st + k) || null; } },
+  async put(st, k, b) { try { await idb.put(st, k, b); audMem.delete(st + k); } catch { audMem.set(st + k, b); } },
+  async del(st, k) { audMem.delete(st + k); try { await idb.del(st, k); } catch { } }
+};
+const saveAudq = () => store.save('audq', S.audq);
+function audState(h) { if (h.dir === 'out') return 'a_sent'; return { played: 'a_played', failed: 'a_failed' }[h.state] || 'a_received'; }
+function setLogState(id, mid, st, err) { const l = (S.logs[id] || []).find(x => x.mid === mid); if (l) { l.state = st; l.err = err || ''; saveLogs(); } }
+
+// --- reproductor ---
+const AP = { aid: null, el: null, urls: {}, loading: {}, dl: {}, playing() { return !!(this.el && !this.el.paused); } };
+const apHint = {};   // aid -> durada coneguda (els webm gravats no porten durada)
+function vpHtml(aid, dur) {
+  const on = AP.aid === aid && AP.el, cur = on ? AP.el.currentTime : 0, d = dur || (on && isFinite(AP.el.duration) ? AP.el.duration : 0);
+  const pct = d ? Math.min(100, cur / d * 100) : 0, playing = on && !AP.el.paused;
+  return `<div class="vp" data-vp="${esc(aid)}" data-dur="${d || 0}"><button class="vp-btn" type="button" data-act="aplay" data-aid="${esc(aid)}" aria-label="${playing ? 'Pausa' : 'Reprodueix'}">${AP.loading[aid] ? '…' : playing ? '⏸' : '▶'}</button><div class="vp-bar" role="progressbar" aria-label="Progrés de l’àudio" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct}%"></i></div><span class="vp-t">${fmtDur(cur)} / ${fmtDur(d)}</span></div>`;
+}
+function audPaint() {
+  document.querySelectorAll('.vp[data-vp]').forEach(v => {
+    const aid = v.dataset.vp, on = AP.aid === aid && AP.el, d = +v.dataset.dur || (on && isFinite(AP.el.duration) ? AP.el.duration : 0), cur = on ? AP.el.currentTime : 0;
+    const pct = d ? Math.min(100, cur / d * 100) : 0, playing = on && !AP.el.paused;
+    v.querySelector('.vp-btn').textContent = AP.loading[aid] ? '…' : playing ? '⏸' : '▶';
+    v.querySelector('.vp-btn').setAttribute('aria-label', playing ? 'Pausa' : 'Reprodueix');
+    v.querySelector('.vp-bar i').style.width = pct + '%';
+    v.querySelector('.vp-bar').setAttribute('aria-valuenow', Math.round(pct));
+    v.querySelector('.vp-t').textContent = fmtDur(cur) + ' / ' + fmtDur(d);
+  });
+}
+function audStopAll() { if (AP.el) { try { AP.el.pause(); } catch { } } AP.aid = null; AP.el = null; }
+function audPlayUrl(aid, url) {   // síncron: dins del gest de l'usuari (iPhone ho exigeix)
+  if (AP.el && AP.aid !== aid) { try { AP.el.pause(); } catch { } }
+  let el = AP.aid === aid && AP.el;
+  if (!el) {
+    el = new Audio(); el.preload = 'auto'; el.src = url; AP.el = el; AP.aid = aid;
+    ['timeupdate', 'play', 'pause', 'ended', 'loadedmetadata', 'durationchange'].forEach(ev => el.addEventListener(ev, audPaint));
+    el.addEventListener('error', () => { toast('No s’ha pogut reproduir l’àudio en aquest navegador.'); audPaint(); });
+  }
+  if (el.ended) el.currentTime = 0;
+  const pr = el.play(); if (pr && pr.catch) pr.catch(() => { toast('Prem ▶ un altre cop per reproduir.'); audPaint(); });
+  audPaint();
+}
+async function audToggle(devId, aid) {
+  if (AP.aid === aid && AP.el && !AP.el.paused) { AP.el.pause(); return; }
+  if (AP.urls[aid]) return audPlayUrl(aid, AP.urls[aid]);
+  if (AP.loading[aid]) return;
+  AP.loading[aid] = true; audPaint();
+  try {
+    let blob = await audBlob.get('cache', aid);
+    if (!blob) {
+      blob = await (AP.dl[aid] = AP.dl[aid] || S.tr.audGet(devId, aid));
+      await audBlob.put('cache', aid, blob);
+    }
+    AP.urls[aid] = URL.createObjectURL(blob);
+  } catch (e) { toast(e.message || 'No s’ha pogut baixar l’àudio.'); }
+  finally { delete AP.loading[aid]; delete AP.dl[aid]; }
+  if (AP.urls[aid]) audPlayUrl(aid, AP.urls[aid]); else audPaint();
+}
+async function audWarm(devId) {   // deixa a punt els àudios que ja són al mòbil, perquè el primer toc pugui reproduir sense esperar
+  for (const m of timeline(devId)) if (m.aud && !AP.urls[m.mid]) { try { const b = await audBlob.get('cache', m.mid); if (b && !AP.urls[m.mid]) AP.urls[m.mid] = URL.createObjectURL(b); } catch { } }
+}
+async function audGC() {   // esborra de la memòria cau els àudios que ja no són a l'historial ni a la cua
+  try {
+    const keep = new Set(); Object.values(S.hist).forEach(l => l.forEach(i => keep.add(i.id))); Object.values(S.logs).forEach(l => l.forEach(i => keep.add(i.mid))); Object.values(S.audq).forEach(l => l.forEach(i => keep.add(i.id)));
+    if (!Object.keys(S.hist).length) return;
+    for (const k of await idb.keys('cache')) if (!keep.has(k)) { await idb.del('cache', k); if (AP.urls[k] && AP.aid !== k) { URL.revokeObjectURL(AP.urls[k]); delete AP.urls[k]; } }
+  } catch { }
+}
+app.addEventListener('click', e => {   // clic a la barra de progrés = salta a aquell punt
+  const bar = e.target.closest('.vp-bar'); if (!bar) return; const v = bar.closest('.vp'), aid = v.dataset.vp;
+  if (AP.aid !== aid || !AP.el) return;
+  const d = +v.dataset.dur || (isFinite(AP.el.duration) ? AP.el.duration : 0), r = bar.getBoundingClientRect(); if (!d) return;
+  AP.el.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * d; audPaint();
+});
+
+// --- element de l'historial ---
+function audItemHtml(m, id, lab, cls) {
+  const me = (S.settings.name || '').trim(), n = (m.from || '').trim();
+  const dir = m.aud.dir === 'out' ? 'De la Iaia a la família' : (n ? (n === me ? 'Tu' : esc(n)) : 'Un familiar') + ' → Iaia';
+  const q = (S.audq[id] || []).find(x => x.id === m.mid);
+  const prog = q && q.st === 'sending' && q.prog ? ` · ${q.prog[0]}/${q.prog[1]}` : '';
+  const acts = q && q.st === 'failed' ? `<div class="vact"><button class="btn small ghost" type="button" data-act="audretry" data-aid="${esc(m.mid)}">Torna-ho a provar</button><button class="btn small ghost" type="button" data-act="audiscard" data-aid="${esc(m.mid)}">Descarta</button></div>`
+    : q ? `<div class="vact"><button class="btn small ghost" type="button" data-act="audiscard" data-aid="${esc(m.mid)}">Cancel·la l’enviament</button></div>` : '';
+  const pend = q && q.st === 'pending' && !isOnline(id) ? ' · La Iaia no està connectada: s’enviarà quan torni.' : '';
+  return `<li class="aud"><div class="vcell"><div>🎤 Missatge de veu</div><div class="t">${dir}</div>${vpHtml(m.mid, m.aud.dur)}<div class="t">${hhmm(m.t)}${prog}${pend}${m.err ? ' · ' + esc(m.err) : ''}</div>${acts}</div><span class="st ${cls}">${lab}</span></li>`;
+}
+
+// --- cua d'enviament persistent ---
+const audBusy = {};
+async function audEnqueue(devId, blob, mime, dur) {
+  const id = store.load('audprefix', 'a') + Date.now().toString(36) + uid(), from = S.settings.name || '';
+  await audBlob.put('out', id, blob); await audBlob.put('cache', id, blob);
+  (S.audq[devId] = S.audq[devId] || []).push({ id, mime, dur, size: blob.size, t: Date.now(), from, st: 'pending' }); saveAudq();
+  addLog(devId, { mid: id, text: 'Missatge de veu', t: Date.now(), state: 'a_pending', aud: { dir: 'in', dur }, from });
+  refresh(); audFlush(devId);
+}
+function audFail(devId, e, msg) { e.st = 'failed'; e.err = msg; setLogState(devId, e.id, 'a_failed', msg); saveAudq(); }
+async function audDiscard(devId, mid) {
+  S.audq[devId] = (S.audq[devId] || []).filter(x => x.id !== mid); saveAudq();
+  S.logs[devId] = (S.logs[devId] || []).filter(l => l.mid !== mid); saveLogs();
+  await audBlob.del('out', mid); await audBlob.del('cache', mid); if (AP.urls[mid]) { if (AP.aid === mid) audStopAll(); URL.revokeObjectURL(AP.urls[mid]); delete AP.urls[mid]; }
+  refresh();
+}
+async function audFlush(devId) {
+  if (audBusy[devId]) return; audBusy[devId] = true;
+  try {
+    for (const e of (S.audq[devId] || []).slice()) {
+      if (e.st === 'failed') continue;
+      if (!isOnline(devId) || !S.tr || !S.tr.audSend) break;
+      const blob = await audBlob.get('out', e.id);
+      if (!blob) { audFail(devId, e, 'L’àudio ja no és al mòbil.'); refresh(); continue; }
+      e.st = 'sending'; e.prog = [0, 1]; setLogState(devId, e.id, 'a_sending'); refresh();
+      try {
+        await S.tr.audSend(devId, e, blob, p => { e.prog = p; refresh(); });
+        S.audq[devId] = (S.audq[devId] || []).filter(x => x.id !== e.id); setLogState(devId, e.id, 'a_received'); await audBlob.del('out', e.id);
+        saveAudq(); refresh();
+      } catch (err) {
+        if (err.perm) { audFail(devId, e, err.message); refresh(); continue; }
+        e.st = 'pending'; setLogState(devId, e.id, 'a_pending'); saveAudq(); refresh(); break;   // sense connexió: es queda a la cua
+      }
+    }
+  } finally { audBusy[devId] = false; }
+}
+const audFlushAll = () => S.devices.forEach(d => audFlush(d.id));
+
+// --- gravació ---
+const vm = { st: 'idle', msg: '', sid: 0, stream: null, rec: null, chunks: [], t0: 0, tick: null, blob: null, mime: '', dur: 0 };
+function vmMime() {
+  const safari = isIOS || (/safari/i.test(navigator.userAgent) && !/chrome|chromium|android|edg/i.test(navigator.userAgent));
+  const c = safari ? ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'] : ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+  return c.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
+}
+function vmRelease() {
+  clearInterval(vm.tick); vm.tick = null;
+  if (vm.rec) { vm.rec.ondataavailable = null; vm.rec.onstop = null; try { if (vm.rec.state !== 'inactive') vm.rec.stop(); } catch { } }
+  if (vm.stream) vm.stream.getTracks().forEach(t => { try { t.stop(); } catch { } });
+  vm.rec = null; vm.stream = null;
+}
+function vmReset() {
+  vmRelease(); vm.sid++; vm.chunks = []; vm.blob = null; vm.msg = '';
+  if (AP.urls.prev) { if (AP.aid === 'prev') audStopAll(); URL.revokeObjectURL(AP.urls.prev); delete AP.urls.prev; }
+  vm.st = 'idle';
+}
+function vmAbort() { if (vm.st === 'idle') return; vmReset(); vmUI(); }
+function vmSet(st, msg) { vm.st = st; vm.msg = msg || ''; vmUI(); }
+function vmUI() {
+  const bar = $('#vmbar'), b = $('#vmic'); if (!bar || !b) return;
+  const id = hash().slice(2), rec = vm.st === 'rec';
+  b.classList.toggle('rec', rec); b.setAttribute('aria-label', rec ? 'Atura la gravació del missatge de veu' : 'Grava un missatge de veu per a la Iaia');
+  bar.hidden = vm.st === 'idle'; bar.classList.toggle('err', vm.st === 'err');
+  const off = isOnline(id) ? '' : '<div class="vint">La Iaia no està connectada: es desarà al mòbil i s’enviarà quan torni.</div>';
+  let h = '';
+  if (vm.st === 'ask') h = `<div class="vtxt"><b>Esperant el permís del micròfon…</b></div><div class="vact"><button class="btn small ghost" type="button" data-act="vmcancel">Cancel·la</button></div>`;
+  else if (rec) h = `<div class="vtxt"><span class="rd"></span><b>Gravant…</b> <span id="vmt">${fmtDur((Date.now() - vm.t0) / 1000)}</span> / ${fmtDur(AUD_MAX_S)}</div><div class="vact"><button class="btn small" type="button" data-act="vmtoggle">⏹ Atura</button><button class="btn small ghost" type="button" data-act="vmcancel">Cancel·la</button></div>`;
+  else if (vm.st === 'review') h = `<div class="vtxt">🎤 <b>Missatge de veu</b> de ${fmtDur(vm.dur)}. Escolta’l abans d’enviar-lo.</div>${vpHtml('prev', vm.dur)}${off}<div class="vact"><button class="btn small" type="button" data-act="vmsend">📤 Envia</button><button class="btn small ghost" type="button" data-act="vmredo">🎤 Torna a gravar</button><button class="btn small ghost" type="button" data-act="vmcancel">Cancel·la</button></div>`;
+  else if (vm.st === 'err') h = `<div class="vtxt">⚠ ${esc(vm.msg)}</div><div class="vact"><button class="btn small ghost" type="button" data-act="vmredo">Torna-ho a provar</button><button class="btn small ghost" type="button" data-act="vmcancel">Tanca</button></div>`;
+  bar.innerHTML = h;
+}
+async function vmStart() {
+  if (vm.st === 'ask') return;
+  if (voice.st === 'rec' || voice.st === 'proc') { voiceAbort(); voiceUI(); }   // el dictat i el missatge de veu no fan servir el micròfon alhora
+  audStopAll(); vmReset(); const sid = vm.sid;
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return vmSet('err', 'Aquest navegador no permet gravar àudio aquí (cal una connexió segura HTTPS).');
+  if (!window.MediaRecorder) return vmSet('err', 'Aquest navegador no permet gravar àudio. Actualitza’l o prova’n un altre.');
+  vmSet('ask');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } }); }
+  catch (e) {
+    if (sid !== vm.sid) return;
+    return vmSet('err', e && e.name === 'NotFoundError' ? 'No es troba cap micròfon en aquest dispositiu.' : e && e.name === 'NotReadableError' ? 'El micròfon està en ús per una altra aplicació.' : 'El navegador no té permís per al micròfon. Activa’l als ajustos del navegador i torna-ho a provar.');
+  }
+  if (sid !== vm.sid) { stream.getTracks().forEach(t => t.stop()); return; }   // s'ha cancel·lat mentre es demanava el permís
+  const mime = vmMime(); let rec;
+  try { rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 }); }
+  catch { stream.getTracks().forEach(t => t.stop()); return vmSet('err', 'Aquest navegador no permet gravar àudio.'); }
+  vm.stream = stream; vm.rec = rec; vm.chunks = []; vm.mime = (rec.mimeType || mime || 'audio/webm').split(';')[0];
+  rec.ondataavailable = ev => { if (ev.data && ev.data.size) vm.chunks.push(ev.data); };
+  rec.onerror = () => { if (sid === vm.sid) { vmReset(); vmSet('err', 'S’ha produït un error gravant. Torna-ho a provar.'); } };
+  rec.onstop = () => {
+    if (sid !== vm.sid) return;
+    const dur = (Date.now() - vm.t0) / 1000, blob = new Blob(vm.chunks, { type: vm.mime });
+    vmRelease();
+    if (dur < AUD_MIN_S || blob.size < 800) return vmSet('err', 'No s’ha detectat cap àudio. Parla a prop del micròfon i torna-ho a provar.');
+    vm.blob = blob; vm.dur = Math.min(AUD_MAX_S, dur); AP.urls.prev = URL.createObjectURL(blob);
+    vmSet('review');
+  };
+  vm.t0 = Date.now(); rec.start(1000); vm.st = 'rec'; vmUI();
+  vm.tick = setInterval(() => {
+    const el = (Date.now() - vm.t0) / 1000, t = $('#vmt'); if (t) t.textContent = fmtDur(el);
+    if (el >= AUD_MAX_S) vmStop();   // límit de 60 s
+  }, 250);
+}
+function vmStop() { if (vm.st !== 'rec' || !vm.rec) return; clearInterval(vm.tick); vm.tick = null; try { vm.rec.stop(); } catch { vmAbort(); } }
+async function vmSend(devId) {
+  if (vm.st !== 'review' || !vm.blob) return;
+  const blob = vm.blob, mime = vm.mime, dur = vm.dur; vmReset(); vmUI();
+  await audEnqueue(devId, blob, mime, dur);
+  toast(isOnline(devId) ? 'Enviant el missatge de veu…' : 'Desat al mòbil: s’enviarà quan la Iaia estigui connectada.');
+}
 
 /* ---------- arranque ---------- */
 applyTheme();
@@ -928,7 +1211,7 @@ const loadedAt = Date.now();
 function idleForReload() {
   if (hash() === 'nuevo' || hash() === 'ajustes') return false;
   if ($('#call[data-busy],#send[data-busy],#ping[data-busy]')) return false;
-  if (voice.st === 'rec' || voice.st === 'proc') return false;
+  if (voice.st === 'rec' || voice.st === 'proc' || vm.st !== 'idle' || AP.playing()) return false;
   const a = document.activeElement;
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return false;
   const m = $('#msg'); if (m && m.value !== m.defaultValue) return false;

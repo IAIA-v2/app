@@ -169,7 +169,7 @@ textarea{min-height:112px;resize:vertical}
 
 /* ---- dictat per veu ---- */
 .msgbox{position:relative}
-.msgbox textarea{padding-right:76px;resize:none}
+.msgbox textarea{padding-right:132px;resize:none}
 .mic{position:absolute;right:12px;bottom:14px;width:48px;height:48px;border-radius:50%;border:0;background:var(--m-primary);color:var(--m-on-primary);display:grid;place-items:center;cursor:pointer;padding:0;box-shadow:var(--el1)}
 .mic svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .mic:disabled{background:color-mix(in srgb,var(--m-on-surface) 12%,transparent);color:color-mix(in srgb,var(--m-on-surface) 38%,transparent);box-shadow:none}
@@ -244,3 +244,15 @@ textarea{min-height:112px;resize:vertical}
 .dlg h3{margin:0 0 10px;font:400 22px/28px var(--font)}.dlg p{color:var(--m-on-surface-variant);margin-bottom:18px}
 .dlgbtns{display:flex;flex-direction:column;gap:10px}
 @media (max-width:380px){.two{grid-template-columns:1fr}}
+
+/* missatges de veu */
+.mic.vm{right:68px;background:var(--m-secondary-container);color:var(--m-on-secondary-container)}
+.mic.vm.rec{background:var(--m-error);color:var(--m-on-error);animation:micpulse 1.2s infinite}
+.vp{display:flex;align-items:center;gap:10px;margin:8px 0 4px;min-width:0}
+.vp-btn{flex:none;width:36px;height:36px;border-radius:50%;border:0;padding:0;background:var(--m-primary);color:var(--m-on-primary);font-size:14px;line-height:1;cursor:pointer;display:grid;place-items:center}
+.vp-bar{position:relative;flex:1;min-width:60px;height:6px;border-radius:3px;background:var(--m-surface-container-highest);cursor:pointer}
+.vp-bar::after{content:"";position:absolute;inset:-14px 0}
+.vp-bar i{display:block;height:100%;border-radius:3px;background:var(--m-primary);pointer-events:none}
+.vp-t{flex:none;font-size:12px;line-height:16px;color:var(--m-on-surface-variant);font-variant-numeric:tabular-nums;white-space:nowrap}
+.log li.aud .vcell{flex:1;min-width:0}
+.log li.aud .vact{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
