@@ -37,6 +37,7 @@ from ovos_bus_client.message import Message
 from ovos_workshop.decorators import intent_handler
 from ovos_workshop.skills import OVOSSkill
 
+from . import grabacio as GR
 from . import miclock as ML
 
 PENDING_TTL_S = 60
@@ -53,6 +54,12 @@ AUDIO_VOLUME = "0.30"          # volum de la veu real del familiar (només d'aqu
 AUDIO_MAX_PLAY_S = 75          # tall de seguretat de la reproducció (el límit de l'àudio és 60 s)
 AUDIO_LOCK_WAIT_S = 150        # espera màxima per al micròfon/altaveu (un recordatori en curs pot trigar ~1 min)
 AUDIO_MAX_PENDING = 5
+REC_DIR = os.path.join(AUDIO_DIR, "tmp")                         # gravacions locals provisionals (s'esborren sempre en acabar)
+SND_ON = os.path.expanduser("~/snd/on-sfx.wav")                  # senyal d'inici de la gravació (el mateix del micròfon)
+SND_OFF = os.path.expanduser("~/snd/off-sfx.wav")
+REC_MAX_RONDES = 3             # com a màxim 3 gravacions per ordre
+REC_MAX_DUBTES = 3             # respostes buides o no enteses abans d'abandonar sense enviar res
+REC_SEND_WAIT_S = 30           # espera del pont en desar l'àudio
 APP_SENT_WAIT_S = 15      # el puente tarda hasta ~5 s esperando a la app, más la publicación
 
 
@@ -72,6 +79,10 @@ class IaiaFamiliaSkill(OVOSSkill):
         self.add_event("iaia.audio.play", self.handle_audio_play)
         self.add_event("iaia.audio.cancel", self.handle_audio_cancel)
         self.add_event("mycroft.stop", self._on_global_stop)
+        # missatges de veu (Iaia -> app): gravació amb el micròfon d'IAIA
+        self._rec_cancel = None
+        self._out_waiters = {}                          # id -> [Event, dades]
+        self.add_event("iaia.audio.out.result", self._on_audio_out_result)
 
     def _is_stt_hallucination(self, text):
         """Whisper, cuando oye silencio, a veces «dicta» una frase de su initial_prompt (o la pregunta que IAIA acaba de
@@ -112,6 +123,8 @@ class IaiaFamiliaSkill(OVOSSkill):
         self._kill_audio()
 
     def _on_global_stop(self, message):
+        if self._rec_cancel is not None:
+            self._rec_cancel.set()
         for ev in list(self._aud_cancel.values()):
             ev.set()
         self._kill_audio()
@@ -309,3 +322,142 @@ class IaiaFamiliaSkill(OVOSSkill):
             lk.__exit__(None, None, None)
             self._sending.release()
 
+    # ---- Missatges de veu: gravar la veu real de la persona gran i enviar-la a la app (issue #15) ----
+    def _on_audio_out_result(self, message):
+        w = self._out_waiters.get(str(message.data.get("id", "")))
+        if w:
+            w[1] = dict(message.data)
+            w[0].set()
+
+    def _beep(self, path):
+        try:
+            subprocess.run(["pw-play", "--volume", "0.5", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+        except Exception:
+            pass
+
+    def _gravar(self, ev):
+        """Una gravació amb el micròfon d'IAIA. El micròfon d'OVOS s'silencia només mentre dura i es retorna SEMPRE
+        (finally + temporitzador de seguretat). Torna (ok, motiu, segons, ruta)."""
+        os.makedirs(REC_DIR, mode=0o700, exist_ok=True)
+        fd, path = tempfile.mkstemp(suffix=".wav", prefix="iaia-rec-", dir=REC_DIR)
+        os.close(fd)
+        muted = self._mic_mute()
+        wd = None
+        if muted:
+            wd = threading.Timer(GR.MAX_S + GR.ESPERA_S + 40, self._mic_unmute)
+            wd.daemon = True
+            wd.start()
+        try:
+            ok, motiu, dur = GR.grava(path, cancel=ev)
+        except Exception as e:
+            self.log.exception("Error gravant el missatge de veu")
+            ok, motiu, dur = False, "error", 0.0
+        finally:
+            if muted:
+                self._mic_unmute()
+            if wd:
+                wd.cancel()
+        return ok, motiu, dur, path
+
+    def _confirmar_veu(self, message, primera):
+        """Pregunta i escolta UNA resposta. Torna 'envia' | 'repeteix' | 'escolta' | 'cancela' | None."""
+        self.speak("Vols que l'enviï? També pots dir: escolta'l, torna a gravar o cancel·la." if primera
+                   else "Digues: envia, escolta, torna a gravar o cancel·la.", wait=True)
+        r = (self.get_response(num_retries=0, message=message) or "").strip()
+        if r and self._is_stt_hallucination(r):
+            r = ""
+        self.log.info("Missatge de veu: resposta de confirmació «%s»", r[:60])
+        return GR.decideix(r)
+
+    @intent_handler("missatge_veu.intent")
+    def handle_missatge_veu(self, message):
+        if not self._audio_on():
+            self.speak("Els missatges de veu estan desactivats.", wait=True)
+            return
+        if not self._sending.acquire(blocking=False):   # ja hi ha un enviament en curs
+            return
+        ev = self._rec_cancel = threading.Event()
+        fitxers = []
+        try:
+            with ML.hold(timeout=AUDIO_LOCK_WAIT_S, cancel=ev) as got:
+                if not got:
+                    self.log.warning("Missatge de veu: micròfon ocupat, s'abandona")
+                    return
+                self._flux_missatge_veu(message, ev, fitxers)
+        except Exception:
+            self.log.exception("Error en el missatge de veu")
+            try:
+                self.speak("No he pogut enviar el missatge de veu.", wait=True)
+            except Exception:
+                pass
+        finally:
+            self._rec_cancel = None
+            for f in fitxers:
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+            self._sending.release()
+
+    def _flux_missatge_veu(self, message, ev, fitxers):
+        dubtes = 0
+        for ronda in range(REC_MAX_RONDES):
+            self.speak("Digues el teu missatge després del senyal. Quan acabis, queda't en silenci." if ronda == 0
+                       else "Torna a dir-lo després del senyal.", wait=True)
+            if ev.is_set():
+                return
+            time.sleep(0.2)
+            self._beep(SND_ON)
+            time.sleep(0.25)                           # que el senyal no entri a la gravació
+            ok, motiu, dur, wav = self._gravar(ev)
+            fitxers.append(wav)
+            self._beep(SND_OFF)
+            if ev.is_set():
+                self.log.info("Missatge de veu: cancel·lat durant la gravació")
+                return
+            if not ok:
+                self.log.info("Missatge de veu: sense gravació útil (%s)", motiu)
+                self.speak("El missatge ha quedat massa curt, així que no he enviat res." if motiu == "curt"
+                           else "No he sentit cap missatge, així que no he enviat res.", wait=True)
+                return
+            self.log.info("Missatge de veu gravat: %.1f s (%s)", dur, motiu)
+            while True:
+                if ev.is_set():
+                    return
+                dec = self._confirmar_veu(message, primera=(dubtes == 0))
+                if dec is None:
+                    dubtes += 1
+                    if dubtes >= REC_MAX_DUBTES:
+                        self.speak("No he rebut cap resposta clara, així que no he enviat res.", wait=True)
+                        return
+                    continue
+                if dec == "escolta":
+                    muted = self._mic_mute()
+                    try:
+                        self._play_file(wav, ev)
+                    finally:
+                        if muted:
+                            self._mic_unmute()
+                    time.sleep(0.5)
+                    continue
+                break
+            if dec == "cancela":
+                self.speak("Entesos, no he enviat res.", wait=True)
+                return
+            if dec == "repeteix":
+                continue
+            return self._enviar_veu(wav)                # només aquí (resposta «envia») s'envia res
+        self.speak("Ho hem provat massa vegades. No he enviat res.", wait=True)
+
+    def _enviar_veu(self, wav):
+        aid = "iaia-" + uuid.uuid4().hex[:12]
+        w = [threading.Event(), {}]
+        self._out_waiters[aid] = w
+        try:
+            self.bus.emit(Message("iaia.audio.out", {"id": aid, "path": wav}))
+            got = w[0].wait(REC_SEND_WAIT_S)
+            res = w[1] if got else {}
+        finally:
+            self._out_waiters.pop(aid, None)
+        self.log.info("Missatge de veu %s: %s", aid, "enviat" if res.get("ok") else "error " + str(res.get("error", "sense resposta del pont")))
+        self.speak("Missatge de veu enviat." if res.get("ok") else "No he pogut enviar el missatge de veu.", wait=True)
