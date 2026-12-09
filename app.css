@@ -256,3 +256,11 @@ textarea{min-height:112px;resize:vertical}
 .vp-t{flex:none;font-size:12px;line-height:16px;color:var(--m-on-surface-variant);font-variant-numeric:tabular-nums;white-space:nowrap}
 .log li.aud .vcell{flex:1;min-width:0}
 .log li.aud .vact{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+/* Volum d'IAIA i filtre de missatges recents */
+.vbig{text-align:right;font-size:14px}
+.vbig b{font-size:28px;line-height:32px;font-variant-numeric:tabular-nums}
+.volrow{display:flex;align-items:center;gap:10px;margin:12px 0}
+.volrow input[type=range]{flex:1;min-width:0;height:36px;accent-color:var(--m-primary)}
+.volrow .btn{min-width:44px;padding:9px 0}
+.hint.warn{color:var(--m-error)}
+.chip.on{background:var(--m-secondary-container);color:var(--m-on-secondary-container);font-weight:600}

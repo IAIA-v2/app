@@ -53,6 +53,9 @@ const S = {
   hist: store.load('hist', {}),                       // {id: [ítems]} historial común de la Iaia (lo publica la Pi, retenido en iaia/<id>/history)
   logs: store.load('logs', {}),                       // {id: [{mid,text,t,state,err}]}
   settings: Object.assign({ mode: 'demo', url: '', user: '', pass: '', prefix: 'iaia', sound: true, name: '' }, store.load('settings', {})),
+  vol: store.load('vol', {}),                         // {id: {pct, rev, ts}} volum general d'IAIA: l'últim valor que la Pi ha confirmat
+  volp: {},                                           // {id: {target, busy}} canvi de volum en curs (fins que la Pi el confirma)
+  logf: {},                                           // {id: 'all'|'pend'|'conf'} filtre de Missatges recents
   sys: store.load('sys', {}),                         // {id: telemetria de la Pi (temp, ram, disc, serveis); ultimes dades conegudes}
   rem: store.load('rem', {}),                         // {id: {upd, items}} recordatoris reals de la Pi (nomes consulta)
   remq: store.load('remq', {}),                       // {id: [operacions de recordatoris pendents de sincronitzar]} (cua persistent al mòbil)
@@ -118,6 +121,13 @@ class Demo {
     cb('said'); demoSpeak(text);
   }
   async audSend(id, e, blob, onProg) { if (!this.isOn(id)) throw new Error('offline'); onProg && onProg([1, 1]); await sleep(600); return { ok: true, state: 'received' }; }
+  async volSend(id, op) {
+    if (!this.isOn(id)) throw new Error('offline');
+    await sleep(250);
+    const cur = (S.vol[id] || { pct: 50, rev: 0 }).pct, pct = op.op === 'reset' ? 50 : op.op === 'delta' ? Math.max(0, Math.min(100, cur + op.delta)) : Math.max(0, Math.min(100, op.pct));
+    S.vol[id] = { pct, rev: ((S.vol[id] || {}).rev || 0) + 1, ts: Date.now() };
+    return { ok: true, pct, rev: S.vol[id].rev };
+  }
   async audGet(id, aid) { const b = await audBlob.get('cache', aid); if (!b) throw new Error('Aquest àudio ja no està disponible.'); return b; }
 }
 
@@ -156,6 +166,7 @@ class Mqtt {
     if (kind === 'status') {
       const o = { online: !!j.online, ts: j.ts ? j.ts * 1000 : Date.now() };
       if (j.sys && typeof j.sys === 'object') { S.sys[id] = j.sys; store.save('sys', S.sys); }   // el «offline» del Last Will no porta dades: es conserven les últimes
+      if (j.vol && typeof j.vol.pct === 'number') { S.vol[id] = { pct: j.vol.pct, rev: j.vol.rev || 0, ts: o.ts }; store.save('vol', S.vol); const vp = S.volp[id]; if (vp && !vp.busy && !vp.drag) delete S.volp[id]; }
       setStatus(id, o);
       if (o.online) { remFlush(id); audFlush(id); }
     }
@@ -187,6 +198,15 @@ class Mqtt {
       const to = setTimeout(() => { this.pending.delete(op.id); rej(new Error('timeout')); }, 12000);
       this.pending.set(op.id, j => { if (j.stage !== 'rem') return; clearTimeout(to); this.pending.delete(op.id); res(j); });
       this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify(Object.assign({}, op, { type: 'rem', ts: Math.floor(Date.now() / 1000), from: S.settings.name || '' })), { qos: 1 });
+    });
+  }
+  volSend(id, op) {   // ordre de volum general; només es dona per aplicada quan la Pi la confirma (ack stage «vol»)
+    if (!this.connected) return Promise.reject(new Error('offline'));
+    const oid = 'v' + uid();
+    return new Promise((res, rej) => {
+      const to = setTimeout(() => { this.pending.delete(oid); rej(new Error('timeout')); }, 8000);
+      this.pending.set(oid, j => { if (j.stage !== 'vol') return; clearTimeout(to); this.pending.delete(oid); j.ok ? res(j) : rej(new Error(j.msg || 'No s’ha pogut canviar el volum.')); });
+      this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify(Object.assign({}, op, { id: oid, type: 'vol', ts: Math.floor(Date.now() / 1000), from: S.settings.name || '' })), { qos: 1 });
     });
   }
   audWait(aid, ms) {   // espera l'ack final de la pujada d'un àudio (null si no arriba)
@@ -354,7 +374,7 @@ function vHome() {
 }
 
 function stateLabel(st) {
-  return { sending: ['Enviant…', 'wait'], sent: ['Enviat', 'wait'], delivered: ['Rebut', 'wait'], said: ['✓ Dit', 'ok'], spoken: ['Dit', 'wait'], listening: ['👂 Escoltant…', 'wait'], replied: ['💬 Ha respost', 'ok'], incoming: ['💌 De la Iaia', 'ok'], alert: ['', ''], noreply: ['Sense resposta', 'fail'], failed: ['✗ Ha fallat', 'fail'], a_pending: ['Pendent d’enviar', 'wait'], a_sending: ['Enviant…', 'wait'], a_received: ['Rebut per la Iaia', 'wait'], a_played: ['✓ Reproduït', 'ok'], a_sent: ['Enviat a la família', 'ok'], a_failed: ['✗ Ha fallat', 'fail'] }[st] || ['', ''];
+  return { sending: ['Enviant…', 'wait'], sent: ['Enviat', 'wait'], delivered: ['Rebut', 'wait'], said: ['✓ Dit', 'ok'], spoken: ['Dit', 'wait'], listening: ['👂 Escoltant…', 'wait'], replied: ['💬 Ha respost', 'ok'], incoming: ['💌 De la Iaia', 'ok'], alert: ['', ''], noreply: ['Sense resposta', 'fail'], failed: ['✗ Ha fallat', 'fail'], a_pending: ['Pendent d’enviar', 'wait'], a_sending: ['Enviant…', 'wait'], a_received: ['Rebut per la Iaia', 'wait'], a_played: ['✓ Reproduït', 'ok'], a_pendconf: ['Reproduït · pendent de confirmació', 'wait'], a_confirmed: ['✓ Confirmat: l’ha escoltat', 'ok'], a_sent: ['Enviat a la família', 'ok'], a_failed: ['✗ Ha fallat', 'fail'] }[st] || ['', ''];
 }
 const AVIS = { timer: ['⏰', 'Temporitzador'], reminder: ['📅', 'Recordatori'], system: ['⚠️', 'Alerta del sistema'] };   // avisos automàtics de la Iaia
 const HIST_TTL_MS = 7 * 86400000, HIST_MAX = 30;   // últimos 30 mensajes, caducidad de 7 días
@@ -367,7 +387,7 @@ function histState(h) {
 // Historial del grupo familiar de esta Iaia: el que publica la Pi + lo que este móvil tiene en curso (se unen por id)
 function timeline(id) {
   const now = Date.now(), by = new Map(), FINAL = ['replied', 'noreply', 'failed', 'said', 'incoming', 'alert'];
-  (S.hist[id] || []).forEach(h => h.kind === 'audio' ? by.set(h.id, { mid: h.id, text: 'Missatge de veu', t: (h.t || 0) * 1000, state: audState(h), aud: { dir: h.dir === 'out' ? 'out' : 'in', dur: h.dur || 0 }, from: h.from || '', err: h.err || '', source: '', cat: '' }) : by.set(h.id, { mid: h.id, text: h.text, t: (h.t || 0) * 1000, state: histState(h), ask: h.kind === 'call', reply: h.reply, err: h.err, source: h.source || '', from: h.from || '', cat: h.category || '' }));
+  (S.hist[id] || []).forEach(h => h.kind === 'audio' ? by.set(h.id, { mid: h.id, text: 'Missatge de veu', t: (h.t || 0) * 1000, state: audState(h), aud: { dir: h.dir === 'out' ? 'out' : 'in', dur: h.dur || 0, conf: h.conf || '', tp: h.tp || 0, tc: h.tc || 0 }, from: h.from || '', err: h.err || '', source: '', cat: '' }) : by.set(h.id, { mid: h.id, text: h.text, t: (h.t || 0) * 1000, state: histState(h), ask: h.kind === 'call', reply: h.reply, err: h.err, source: h.source || '', from: h.from || '', cat: h.category || '' }));
   (S.logs[id] || []).forEach(l => { const o = by.get(l.mid); if (!o) by.set(l.mid, l); else if (!l.aud && !FINAL.includes(l.state)) o.state = l.state; });
   return [...by.values()].filter(e => e.cat !== 'system' && e.cat !== 'reminder' && now - e.t < HIST_TTL_MS).sort((a, b) => b.t - a.t).slice(0, HIST_MAX);
 }
@@ -376,8 +396,17 @@ function whoHtml(m) {
   const n = (m.from || '').trim();
   return n ? '👤 ' + esc(n === (S.settings.name || '').trim() ? 'Tu' : n) + ' · ' : '';
 }
+const pendAud = id => timeline(id).filter(m => m.aud && m.aud.conf === 'pending' && m.state !== 'a_confirmed').length;
+function filtHtml(id) {
+  const f = S.logf[id] || 'all', n = pendAud(id), chip = (k, t) => `<button class="chip ${f === k ? 'on' : ''}" type="button" data-act="logf" data-f="${k}" aria-pressed="${f === k}">${t}</button>`;
+  return `<div class="chips" style="margin:0 0 6px">${chip('all', 'Tots')}${chip('pend', 'Pendents de confirmació' + (n ? ' (' + n + ')' : ''))}${chip('conf', 'Confirmats')}</div>${n ? `<p class="hint" style="margin:0 0 6px">🎤 ${n} ${n === 1 ? 'missatge de veu pendent' : 'missatges de veu pendents'} de confirmació per la persona gran.</p>` : ''}`;
+}
 function logHtml(id) {
-  const l = timeline(id);
+  let l = timeline(id);
+  const f = S.logf[id] || 'all';
+  if (f === 'pend') l = l.filter(m => m.aud && m.state === 'a_pendconf' || m.aud && m.aud.conf === 'pending' && m.state !== 'a_confirmed');
+  if (f === 'conf') l = l.filter(m => m.state === 'a_confirmed');
+  if (!l.length && f !== 'all') return '<p class="hint">No hi ha cap missatge en aquest filtre.</p>';
   if (!l.length) return '<p class="hint">Encara no hi ha missatges de la família amb aquesta Iaia.</p>';
   return `<ul class="log">${l.map(m => { const [lab, cls] = stateLabel(m.state);
     const av = AVIS[m.cat];
@@ -420,13 +449,66 @@ function vDev(d) {
       <p class="hint">${S.settings.name ? 'Enviaràs com a <b>' + esc(S.settings.name) + '</b>.' : 'Posa el teu nom a <a href="#ajustes">Configuració</a> perquè la teva família sàpiga qui escriu.'}</p>
       <p class="hint" id="sendhint">${o ? '' : 'Inactiva: no es pot enviar fins que torni a connectar-se.'}</p></div>
     </div><div class="col">
-    <h2 style="margin-top:0">Missatges recents</h2><p class="hint" style="margin:0 0 6px">Tots els familiars amb aquesta Iaia veuen els mateixos missatges (últims 30, 7 dies).</p><div class="panel" id="log">${logHtml(d.id)}</div>
+    <h2 style="margin-top:0">Missatges recents</h2><div id="logfilt">${filtHtml(d.id)}</div><p class="hint" style="margin:0 0 6px">Tots els familiars amb aquesta Iaia veuen els mateixos missatges (últims 30, 7 dies).</p><div class="panel" id="log">${logHtml(d.id)}</div>
+    <h2>Volum d’IAIA</h2><div class="panel" id="volpanel">${volHtml(d.id)}</div>
     <h2>Dispositiu</h2><div class="panel">
       <label for="rn" style="margin-top:0">Nom</label>
       <div class="row"><input type="text" id="rn" value="${esc(d.name)}" maxlength="30"><button class="btn small ghost" data-act="rename">Desa</button></div>
       <div style="margin-top:14px"><button class="btn small danger" data-act="del">Elimina el dispositiu</button></div></div>
     </div></div>`;
 }
+
+/* ---------- Volum general d'IAIA ---------- */
+// Un sol valor, guardat per la Raspberry. L'app mostra l'ÚLTIM valor que la Pi ha confirmat; un canvi demanat queda «Aplicant…» fins al ack.
+function volHtml(id) {
+  const v = S.vol[id], vp = S.volp[id] || {}, o = isOnline(id), known = !!v;
+  const shown = vp.drag && vp.target != null ? vp.target : known ? v.pct : 50;
+  const stale = known && !o ? `<p class="hint warn" style="margin:6px 0 0">La Iaia no està connectada: aquest valor (${v.pct} %) pot no estar actualitzat. Vist ${ago(v.ts)}.</p>` : '';
+  const pend = vp.busy || vp.target != null && known && vp.target !== v.pct ? `<span class="small sub"> · Aplicant ${vp.target} %…</span>` : '';
+  const err = vp.err ? `<p class="hint warn" style="margin:6px 0 0">${esc(vp.err)}</p>` : '';
+  return `<div class="row"><div><div style="font-weight:600">Volum de les reproduccions de la Iaia</div><div class="hint" style="margin:2px 0 0">Veu, missatges, àudios, recordatoris i temporitzadors. No és el volum del teu mòbil.</div></div>
+    <div class="vbig" aria-live="polite"><b id="volpct">${known || vp.drag ? shown + ' %' : '— %'}</b>${pend}</div></div>
+    <div class="volrow"><button class="btn small ghost" type="button" data-act="volminus" aria-label="Baixa el volum" ${o ? '' : 'disabled'}>−</button>
+      <input type="range" id="volr" min="0" max="100" step="5" value="${shown}" aria-label="Volum d’IAIA" ${o ? '' : 'disabled'}>
+      <button class="btn small ghost" type="button" data-act="volplus" aria-label="Puja el volum" ${o ? '' : 'disabled'}>+</button></div>
+    <button class="btn small ghost" type="button" data-act="volreset" ${o ? '' : 'disabled'}>Restablir (50 %)</button>${err}${stale}
+    <p class="hint" style="margin:8px 0 0">${o ? '' : 'Inactiva: no es pot canviar el volum fins que torni a connectar-se.'}</p>`;
+}
+const volTimers = {};
+async function volApply(id, op) {
+  const vp = S.volp[id] = S.volp[id] || {};
+  vp.busy = true; vp.err = '';
+  if (op.op === 'set') vp.target = op.pct;
+  const q = $('#volpanel'); if (q && !vp.drag) q.innerHTML = volHtml(id);
+  try {
+    const r = await S.tr.volSend(id, op);
+    S.vol[id] = { pct: r.pct, rev: r.rev || 0, ts: Date.now() }; store.save('vol', S.vol);
+    vp.busy = false;
+    if (!vp.drag && (op.op !== 'set' || vp.target === op.pct)) delete S.volp[id];     // si hi ha un valor més nou en curs, no es perd
+  } catch (e) {
+    vp.busy = false; vp.err = e.message === 'offline' ? 'La Iaia no està connectada.' : e.message === 'timeout' ? 'La Iaia no ha confirmat el canvi. Torna-ho a provar.' : e.message;
+    if (!vp.drag) vp.target = null;
+  }
+  const q2 = $('#volpanel'); if (q2 && !(S.volp[id] && S.volp[id].drag)) q2.innerHTML = volHtml(id);
+}
+function volDelta(id, d) { volApply(id, { op: 'delta', delta: d }); }   // relatiu al valor que té la Pi ara mateix: no xoca amb altres familiars
+function volSlide(id, val, final) {   // límit de freqüència: com a molt una ordre cada 400 ms, sense solapar-ne, i SEMPRE s'envia el valor final
+  const vp = S.volp[id] = S.volp[id] || {};
+  vp.target = val; vp.drag = !final; vp.err = '';
+  const t = $('#volpct'); if (t) t.textContent = val + ' %';
+  clearTimeout(volTimers[id]);
+  const go = async () => {
+    volTimers[id] = null;
+    const cur = S.volp[id]; if (!cur || cur.target == null) return;
+    if (cur.busy) { volTimers[id] = setTimeout(go, 150); return; }       // una sola ordre en vol: l'última prevaleix
+    cur.last = Date.now();
+    volApply(id, { op: 'set', pct: cur.target });
+  };
+  if (final) { volTimers[id] = null; return go(); }
+  volTimers[id] = setTimeout(go, Math.max(0, 400 - (Date.now() - (vp.last || 0))));
+}
+document.addEventListener('input', e => { if (e.target && e.target.id === 'volr') volSlide(hash().slice(2), +e.target.value, false); });
+document.addEventListener('change', e => { if (e.target && e.target.id === 'volr') volSlide(hash().slice(2), +e.target.value, true); });
 
 /* ---------- Estat del sistema i Recordatoris (apartats nous) ---------- */
 const SVC_NAMES = { 'ovos-messagebus': 'Bus de missatges', 'ovos-skills': 'Habilitats (skills)', 'ovos-listener': 'Reconeixement de veu', 'ovos-audio': 'Síntesi de veu i àudio', 'ovos-phal': 'Maquinari (PHAL)' };
@@ -693,7 +775,9 @@ function refresh() {   // actualizaciones en vivo sin tocar lo que el usuario es
   if (h.startsWith('d-') && dev(h.slice(2))) {
     const d = dev(h.slice(2)), o = isOnline(d.id);
     const st = $('#dst'); if (st) st.innerHTML = statusHtml(d);
+    const lf = $('#logfilt'); if (lf) lf.innerHTML = filtHtml(d.id);
     const lg = $('#log'); if (lg) lg.innerHTML = logHtml(d.id);
+    const vp = $('#volpanel'); if (vp && !(S.volp[d.id] && S.volp[d.id].drag)) vp.innerHTML = volHtml(d.id);
     const pr = $('#pingres'); if (pr) pr.innerHTML = pingHtml(d.id);
     const tl = $('#tiles'); if (tl) tl.innerHTML = tilesHtml(d.id);
     const busy = !!$('#call[data-busy],#send[data-busy]');
@@ -904,6 +988,10 @@ const actions = {
   aplay(el) { audToggle(hash().slice(2), el.dataset.aid); },
   audretry(el) { const id = hash().slice(2), e = (S.audq[id] || []).find(x => x.id === el.dataset.aid); if (e) { e.st = 'pending'; e.err = ''; setLogState(id, e.id, 'a_pending'); saveAudq(); refresh(); audFlush(id); } },
   audiscard(el) { audDiscard(hash().slice(2), el.dataset.aid); },
+  logf(el) { const id = hash().slice(2); S.logf[id] = el.dataset.f; refresh(); },
+  volminus() { volDelta(hash().slice(2), -10); },
+  volplus() { volDelta(hash().slice(2), 10); },
+  volreset() { volApply(hash().slice(2), { op: 'reset' }); },
   vstart() { voiceStart(); },
   vcancel() { voiceAbort(); voiceUI(); },
   vclear() { const ta = $('#msg'); if (ta) { ta.value = ''; $('#cnt').textContent = '0/300'; } voice.last = ''; voiceSet('idle'); },
@@ -1005,7 +1093,13 @@ const audBlob = {
   async del(st, k) { audMem.delete(st + k); try { await idb.del(st, k); } catch { } }
 };
 const saveAudq = () => store.save('audq', S.audq);
-function audState(h) { if (h.dir === 'out') return 'a_sent'; return { played: 'a_played', failed: 'a_failed' }[h.state] || 'a_received'; }
+function audState(h) {
+  if (h.dir === 'out') return 'a_sent';
+  if (h.state === 'failed') return 'a_failed';
+  if (h.conf === 'confirmed') return 'a_confirmed';                               // la persona gran ha dit que l'ha escoltat (no vol dir que ho hagi entès ni fet)
+  if (h.state === 'played') return h.conf === 'pending' ? 'a_pendconf' : 'a_played';   // els d'abans de la confirmació no es marquen com a pendents ni confirmats
+  return 'a_received';
+}
 function setLogState(id, mid, st, err) { const l = (S.logs[id] || []).find(x => x.mid === mid); if (l) { l.state = st; l.err = err || ''; saveLogs(); } }
 
 // --- reproductor ---
@@ -1082,7 +1176,7 @@ function audItemHtml(m, id, lab, cls) {
   const acts = q && q.st === 'failed' ? `<div class="vact"><button class="btn small ghost" type="button" data-act="audretry" data-aid="${esc(m.mid)}">Torna-ho a provar</button><button class="btn small ghost" type="button" data-act="audiscard" data-aid="${esc(m.mid)}">Descarta</button></div>`
     : q ? `<div class="vact"><button class="btn small ghost" type="button" data-act="audiscard" data-aid="${esc(m.mid)}">Cancel·la l’enviament</button></div>` : '';
   const pend = q && q.st === 'pending' && !isOnline(id) ? ' · La Iaia no està connectada: s’enviarà quan torni.' : '';
-  return `<li class="aud"><div class="vcell"><div>🎤 Missatge de veu</div><div class="t">${dir}</div>${vpHtml(m.mid, m.aud.dur)}<div class="t">${hhmm(m.t)}${prog}${pend}${m.err ? ' · ' + esc(m.err) : ''}</div>${acts}</div><span class="st ${cls}">${lab}</span></li>`;
+  return `<li class="aud"><div class="vcell"><div>🎤 Missatge de veu</div><div class="t">${dir}</div>${vpHtml(m.mid, m.aud.dur)}<div class="t">${hhmm(m.t)}${prog}${pend}${m.err ? ' · ' + esc(m.err) : ''}</div>${m.aud.tp ? `<div class="t">Reproduït a les ${hhmm(m.aud.tp * 1000)}${m.aud.tc ? ' · Confirmat a les ' + hhmm(m.aud.tc * 1000) : ''}</div>` : ''}${acts}</div><span class="st ${cls}">${lab}</span></li>`;
 }
 
 // --- cua d'enviament persistent ---

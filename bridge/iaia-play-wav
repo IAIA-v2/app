@@ -1,0 +1,12 @@
+#!/home/ovos/.venvs/ovos/bin/python
+"""Reprodueix un wav amb el volum general d'IAIA (classe «veu»). Substitueix el «pw-play --volume 0.50» fix de play_wav_cmdline.
+Si alguna cosa falla, cau al 0,50 d'abans (mai deixa IAIA muda). Reversió: play_wav_cmdline = "pw-play --volume 0.50 %1"."""
+import os
+import sys
+
+try:
+    from iaia_common import volum
+    g = volum.gain("veu")
+except Exception:
+    g = 0.5
+os.execvp("pw-play", ["pw-play", "--volume", str(g), sys.argv[1]])

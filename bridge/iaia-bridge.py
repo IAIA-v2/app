@@ -23,6 +23,7 @@ Seguridad
        "device_id": "IAIA-XXXX-XXXX", "prefix": "iaia"}
 """
 import datetime as dt
+import collections
 import json
 import os
 import queue
@@ -34,10 +35,12 @@ import time
 
 import paho.mqtt.client as mqtt
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import iaia_audio as AUD     # missatges de veu (emmagatzematge i trossos); interruptor: ~/.local/share/iaia-audio/audio_off
+import iaia_audio as AUD
+from iaia_common import esdeveniments as EVT
+from iaia_common import volum as VOL     # missatges de veu (emmagatzematge i trossos); interruptor: ~/.local/share/iaia-audio/audio_off
 from ovos_bus_client import Message, MessageBusClient
 
-VERSION = "0.3"
+VERSION = "0.4"
 CONF_PATH = os.path.expanduser(os.environ.get("IAIA_BRIDGE_CONF", "~/.config/iaia-bridge.json"))
 HEARTBEAT_S = 30
 MAX_CHARS = 300
@@ -243,13 +246,15 @@ def sys_snapshot():
     return snap
 
 
-def publish_status():
+def publish_status(light=False):
     global last_sys
     try:
-        last_sys = sys_snapshot()
+        if not (light and last_sys):                   # light: solo cambió el volumen; no se recalculan los servicios
+            last_sys = sys_snapshot()
     except Exception as e:
         log("Telemetría: error", e)
     payload = {"online": bus_ok(), "ts": int(time.time()), "ver": VERSION}
+    payload["vol"] = VOL.get()                         # volum general d'IAIA (valor real aplicat i desat a la Pi)
     if last_sys:
         payload["sys"] = last_sys
     client.publish(T_STATUS, json.dumps(payload), qos=1, retain=True)
@@ -331,6 +336,8 @@ def _hist_prune_locked():
     keep = []
     for b, ttl, mx in (("msg", HISTORY_TTL_S, HISTORY_MAX), ("system", SEP_TTL_S, SEP_MAX), ("reminder", SEP_TTL_S, SEP_MAX)):
         keep += [i for i in hist_items if _bucket(i) == b and i.get("t", 0) >= now - ttl][:mx]
+    # un àudio sense fitxer ja no es pot reproduir: no es manté ni es publica (es deixa un marge per als que s'estan desant)
+    keep = [i for i in keep if not (i.get("kind") == "audio" and now - i.get("t", now) > 120 and not AUD.exists(i["id"]))]
     kept_ids = {i["id"] for i in keep}
     for i in hist_items:                                  # el fitxer d'un àudio caducat s'esborra amb el seu missatge
         if i.get("kind") == "audio" and i["id"] not in kept_ids:
@@ -897,6 +904,53 @@ def do_rem(cmd):
         rem_waiters.pop(opid, None)
 
 
+# ---- Volum general d'IAIA (app <-> Pi) ----
+# app -> Pi:  cmd {type:"vol", id, op:"set"|"delta"|"reset"|"get", pct|delta, from, ts}
+# Pi -> app:  ack {id, stage:"vol", ok, pct, rev}   (només «ok» quan la Pi ja l'ha aplicat I desat)  +  status.vol {pct, rev, t, by}
+# El valor viu a iaia_common.volum (un sol lloc); la veu (skill iaia-volum) i l'app el canvien pel mateix camí.
+vol_seen = collections.OrderedDict()
+vol_last = [VOL.get()["rev"]]
+
+
+def do_vol(cmd):
+    mid = str(cmd.get("id", ""))
+    if mid in vol_seen:                                            # reenviament (QoS 1): no s'aplica dues vegades
+        return ack(mid, stage="vol", ok=True, **{k: v for k, v in VOL.get().items() if k in ("pct", "rev")}, dup=True)
+    vol_seen[mid] = time.time()
+    while len(vol_seen) > 200:
+        vol_seen.popitem(last=False)
+    if abs(time.time() - cmd.get("ts", time.time())) > 120:
+        return ack(mid, stage="vol", ok=False, error="caducat", msg="L'ordre de volum era massa antiga.", **VOL.get())
+    op, by = cmd.get("op", "set"), (_from(cmd) or "app")
+    try:
+        if op == "get":
+            st = VOL.get()
+        elif op == "reset":
+            st = VOL.reset(by)
+        elif op == "delta":
+            d = int(cmd.get("delta", 0))
+            st = VOL.change(max(-50, min(50, d)), by)
+        elif op == "set":
+            st = VOL.set_pct(int(cmd["pct"]), by)
+        else:
+            return ack(mid, stage="vol", ok=False, error="invalid", msg="Ordre de volum no vàlida.")
+    except (KeyError, TypeError, ValueError):
+        return ack(mid, stage="vol", ok=False, error="invalid", msg="Valor de volum no vàlid.")
+    except Exception as e:
+        log("Volum: error", e)
+        return ack(mid, stage="vol", ok=False, error="error", msg="No s'ha pogut desar el volum.")
+    log("Volum:", op, "->", st["pct"], "%", by)
+    ack(mid, stage="vol", ok=True, pct=st["pct"], rev=st["rev"])
+    publish_status(light=True)
+
+
+def _on_vol_changed(m):
+    publish_status(light=True)                                               # canvi fet per veu: ho veuen tots els familiars
+
+
+bus.on("iaia.volum.changed", _on_vol_changed)
+
+
 # ---- Missatges de veu (app <-> Iaia) ----
 # app -> Pi:  cmd {type:"audio", id, i, n, size, sha, data(base64), from, mime, dur}  (trossos; la cua de la app és persistent)
 #             cmd {type:"audio", op:"status", id}   -> ack {stage:"audio", ok, state|missing}
@@ -948,7 +1002,7 @@ def _play_audio(aid, name):
             return log("Àudio", aid, "no acceptat per cap skill; queda sense reproduir")
         if w["done"].wait(PLAY_MAX_S):
             if w["res"].get("ok"):
-                hist_update(aid, state="played")
+                _audio_played(aid, int(time.time()))
             else:
                 hist_update(aid, state="received", err=str(w["res"].get("error", ""))[:120] or None)
         else:
@@ -956,6 +1010,49 @@ def _play_audio(aid, name):
             log("Àudio", aid, "la reproducció no ha acabat a temps")
     finally:
         audio_waiters.pop(aid, None)
+
+
+def _audio_played(aid, ts):
+    """Reproducció correcta (estat tècnic). Idempotent: només compta si és posterior a l'última. NO implica confirmació."""
+    with hist_lock:
+        it = next((i for i in hist_items if i.get("id") == aid and i.get("kind") == "audio"), None)
+        if not it or ts <= int(it.get("tp", 0)):
+            return False
+        it["state"], it["tp"], it["np"] = "played", int(ts), int(it.get("np", 0)) + 1
+        it.pop("err", None)
+        _hist_save_locked()
+    hist_publish()
+    return True
+
+
+def _audio_confirmed(aid, ts):
+    """La persona gran ha dit que l'ha escoltat. No esborra res: l'àudio segueix disponible. Idempotent."""
+    with hist_lock:
+        it = next((i for i in hist_items if i.get("id") == aid and i.get("kind") == "audio" and i.get("dir") != "out"), None)
+        if not it or it.get("conf") == "confirmed":
+            return False
+        it["conf"], it["tc"] = "confirmed", int(ts)
+        _hist_save_locked()
+    hist_publish()
+    return True
+
+
+def apply_audio_events():
+    """Aplica la cua en disc d'estats fets per les skills (bústia, confirmacions de viva veu). Reintentable i idempotent."""
+    n = 0
+    for e in EVT.drain():
+        try:
+            aid, ts = str(e.get("id", "")), int(e.get("ts", time.time()))
+            if e.get("ev") == "played":
+                n += _audio_played(aid, ts)
+            elif e.get("ev") == "confirm":
+                n += _audio_confirmed(aid, ts)
+        except Exception as ex:
+            log("Esdeveniment d'àudio il·legible:", ex)
+    return n
+
+
+bus.on("iaia.audio.spool", lambda m: threading.Thread(target=apply_audio_events, daemon=True).start())
 
 
 def do_audio(cmd):
@@ -980,7 +1077,7 @@ def do_audio(cmd):
         return audio_ack(aid, ok=True, state=(it or {}).get("state", "received"), dur=(it or {}).get("dur"), dup=True)
     name = _from(cmd)
     hist_add({"id": aid, "kind": "audio", "dir": "in", "text": "Missatge de veu", "from": name, "dur": res["dur"],
-              "size": res["size"], "mime": res["mime"], "state": "received", "t": int(time.time())})
+              "size": res["size"], "mime": res["mime"], "state": "received", "conf": "pending", "t": int(time.time())})
     audio_ack(aid, ok=True, state="received", dur=res["dur"])
     log("Àudio rebut", aid, f"{res['dur']}s", name)
     _play_audio(aid, name)
@@ -1021,6 +1118,7 @@ def _on_audio_out(m):
 
 bus.on("iaia.audio.out", _on_audio_out)
 AUD.ensure_dirs()
+apply_audio_events()
 with hist_lock:
     _n = AUD.sweep_orphans([i["id"] for i in hist_items if i.get("kind") == "audio"])
 if _n:
@@ -1037,6 +1135,8 @@ def handle_cmd(payload: bytes):
         return
     if cmd.get("type") == "rem":                                   # operaciones de recordatorios desde la app (cola persistente del móvil)
         return do_rem(cmd)
+    if cmd.get("type") == "vol":                                   # volum general d'IAIA des de l'app
+        return do_vol(cmd)
     if cmd.get("type") == "audio":                                 # missatge de veu des de l'app (trossos; no caduca: ve d'una cua persistent)
         return do_audio(cmd)
     if cmd.get("type") == "audio_get":                             # l'app demana un àudio de l'historial
@@ -1122,6 +1222,11 @@ while True:
         rem_mtime = m
         changed = True
         scan_unconfirmed()
+    apply_audio_events()                               # estats fets per les skills que no han arribat pel bus
+    _v = VOL.get()["rev"]
+    if _v != vol_last[0]:                               # canvi del volum que no ha arribat pel bus
+        vol_last[0] = _v
+        publish_status(light=True)
     if hb_n % 120 == 0:                                # cada hora: fitxers d'àudio sense missatge
         with hist_lock:
             AUD.sweep_orphans([i["id"] for i in hist_items if i.get("kind") == "audio"])

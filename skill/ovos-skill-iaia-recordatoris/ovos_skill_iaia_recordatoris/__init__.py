@@ -40,6 +40,8 @@ from ovos_workshop.decorators import intent_handler
 from ovos_workshop.skills import OVOSSkill
 
 from . import confirm as CF
+from iaia_common import volum as VOL
+
 from . import miclock as ML
 from . import ops as O
 from . import parser as P
@@ -47,7 +49,7 @@ from . import parser as P
 TZ = ZoneInfo("Europe/Madrid")
 DB_PATH = os.environ.get("IAIA_RECORDATORIS_DB") or os.path.expanduser("~/.local/share/iaia-recordatoris/recordatoris.json")
 SOUND = os.path.join(os.path.dirname(__file__), "res", "avis.wav")
-SOUND_VOLUME = "0.22"         # volum del so d'avís (només del so, el volum de l'altaveu no es toca); igual que la veu de la Iaia
+# el volum del so d'avís surt del volum general d'IAIA (iaia_common.volum, classe «avis»; 50 % = 0,22 com abans); igual que la veu de la Iaia
 MAX_RETARD_S = 5 * 60              # si l'avís arriba amb més retard (Pi apagada o skill parada), NO sona: queda com a «no realitzat»
 CONFIRM_OFF = os.path.join(os.path.dirname(DB_PATH), "confirmacio_off")   # si existeix aquest fitxer: avís d'una sola vegada, sense escoltar (interruptor d'emergència)
 LISTEN_FAILS_MAX = 3               # errors d'escolta seguits => 10 min sense escoltar (només avisar)
@@ -326,7 +328,7 @@ class IaiaRecordatorisSkill(OVOSSkill):
     def _so(self, snd=None):
         """So curt, bloquejant: quan acaba el procés, Piper ja pot parlar sense trepitjar-lo."""
         path = self._so_path(snd)
-        for cmd in (["pw-play", "--volume", SOUND_VOLUME, path], ["aplay", "-q", path]):
+        for cmd in (["pw-play", "--volume", str(VOL.gain("avis")), path], ["aplay", "-q", path]):
             try:
                 subprocess.run(cmd, timeout=10, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return
