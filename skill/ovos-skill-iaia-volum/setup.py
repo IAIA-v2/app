@@ -6,7 +6,7 @@ PLUGIN_ENTRY_POINT = "ovos-skill-iaia-volum.iaia=ovos_skill_iaia_volum:IaiaVolum
 setup(
     name="ovos-skill-iaia-volum",
     version="0.1.0",
-    description="Iaia: volum general (un sol valor, 0-100 %) per veu; sincronitzat amb l'app via iaia-bridge",
+    description="IAIA: general volume (single value, 0-100 %) by voice; synced with the app via iaia-bridge",
     packages=["ovos_skill_iaia_volum"],
     package_data={"ovos_skill_iaia_volum": ["locale/*/*/*"]},
     install_requires=[],

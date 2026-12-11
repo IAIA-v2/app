@@ -38,7 +38,7 @@ La Raspberry només fa connexions sortints: no cal obrir ports al router.
 - Guia per a qui desenvolupa: [docs/desenvolupament.md](docs/desenvolupament.md).
 - Proves: vegeu «Proves» a la mateixa guia (`python3 skill/iaia-common/test_volum.py`, etc.).
 - Contribuir (branques `dev/<nom>`, `main` protegida, pre-commit): [docs/contribuir.md](docs/contribuir.md).
-- Arquitectura: [docs/arquitectura.md](docs/arquitectura.md). Protocol MQTT: [docs/protocol-mqtt.md](docs/protocol-mqtt.md).
+- Arquitectura: [docs/arquitectura.md](docs/arquitectura.md). Protocol MQTT: [docs/protocol-mqtt.md](docs/protocol-mqtt.md). Funcionalitats: [docs/funcionalitats.md](docs/funcionalitats.md).
 
 ## Seguretat
 

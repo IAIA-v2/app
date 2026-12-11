@@ -1,8 +1,8 @@
 {
-  "name": "Iaia Remot",
-  "short_name": "Iaia",
-  "description": "Controla i comprova l’estat dels teus assistents Iaia (OVOS) des de qualsevol lloc.",
-  "lang": "es",
+  "name": "Projecte Innovació IAIA",
+  "short_name": "IAIA",
+  "description": "Controla i comprova l’estat dels teus assistents IAIA (OVOS) des de qualsevol lloc.",
+  "lang": "ca",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

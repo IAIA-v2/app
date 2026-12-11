@@ -6,7 +6,7 @@ PLUGIN_ENTRY_POINT = "ovos-skill-iaia-bustia.iaia=ovos_skill_iaia_bustia:IaiaBus
 setup(
     name="ovos-skill-iaia-bustia",
     version="0.1.0",
-    description="Iaia: bústia personal per veu (missatges de veu pendents i recordatoris reals)",
+    description="IAIA: personal voice mailbox (pending voice messages and real reminders)",
     packages=["ovos_skill_iaia_bustia"],
     package_data={"ovos_skill_iaia_bustia": ["locale/*/*/*"]},
     install_requires=[],

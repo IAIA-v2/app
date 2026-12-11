@@ -33,5 +33,5 @@ Detall dels tòpics i camps: [protocol-mqtt.md](protocol-mqtt.md).
 
 - La Pi és la **font de veritat** (recordatoris, historial); l'app mostra «pendent de sincronització» mentre no hi ha confirmació.
 - Només connexions sortints des de la Pi.
-- El bridge no escolta per si sol: per escoltar la resposta d'una trucada necessita que la skill `familia` rebi una *intenció* (vegeu [docs/README-antic-es.md](README-antic-es.md), secció «Llamada»).
+- El bridge no escolta per si sol: per escoltar la resposta d'una trucada necessita que la skill `familia` rebi una *intenció* (vegeu [funcionalitats.md](funcionalitats.md), secció «Trucada»).
 - Prioritat de la robustesa: poques coses que funcionin sempre.

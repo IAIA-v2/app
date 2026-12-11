@@ -1,4 +1,4 @@
-/* Iaia Remot — estil Material You (Material 3).
+/* IAIA — Material You (Material 3) style.
    Els colors (--m-*) vénen de theme.css: paletes tonals generades a partir d'un color llavor, en clar i fosc. */
 :root{
   --safe-t:env(safe-area-inset-top,0px);--safe-b:env(safe-area-inset-bottom,0px);
@@ -22,7 +22,7 @@ b{font-weight:600}
 .top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin:4px 4px 20px}
 .back{display:inline-flex;align-items:center;gap:4px;color:var(--m-on-surface-variant);text-decoration:none;font:500 14px/20px var(--font);margin-bottom:10px;padding:8px 14px 8px 8px;border-radius:99px;position:relative}
 
-/* ---- capa d'estat (hover / pressió / focus) comuna ---- */
+/* ---- common state layer (hover / press / focus) ---- */
 .btn,.card,.opt,.chip,.tabbar a,.mic,.back,.seg button{position:relative;overflow:hidden;isolation:isolate}
 .btn::before,.card::before,.opt::before,.chip::before,.mic::before,.back::before,.seg button::before{content:"";position:absolute;inset:0;border-radius:inherit;
   background:currentColor;opacity:0;transition:opacity .15s var(--ease);pointer-events:none;z-index:-1}
@@ -32,14 +32,14 @@ b{font-weight:600}
 :focus-visible{outline:2px solid var(--m-primary);outline-offset:2px}
 input:focus-visible,textarea:focus-visible{outline:none}
 
-/* ---- etiquetes d'estat ---- */
+/* ---- state labels ---- */
 .badge{font:500 12px/16px var(--font);letter-spacing:.5px;padding:6px 12px;border-radius:var(--r-xs);white-space:nowrap}
 .badge.demo{background:var(--m-tertiary-container);color:var(--m-on-tertiary-container)}
 .badge.ok{background:var(--m-primary-container);color:var(--m-on-primary-container)}
 .badge.off{background:var(--m-surface-container-highest);color:var(--m-on-surface-variant)}
 .badge.err{background:var(--m-error-container);color:var(--m-on-error-container)}
 
-/* ---- targetes (filled card) ---- */
+/* ---- cards (filled card) ---- */
 .card{display:flex;align-items:center;gap:16px;background:var(--m-surface-container-low);border-radius:var(--r-l);
   padding:16px;margin-bottom:12px;text-decoration:none;color:var(--m-on-surface);transition:background-color .2s var(--ease)}
 .card .ico{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;font-size:22px;background:var(--m-surface-container-highest);color:var(--m-on-surface-variant)}
@@ -58,7 +58,7 @@ input:focus-visible,textarea:focus-visible{outline:none}
 .empty .big{font-size:48px}
 .empty p{color:var(--m-on-surface-variant);margin:8px 0 20px}
 
-/* ---- botons ---- */
+/* ---- buttons ---- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:99px;min-height:48px;
   padding:12px 24px;font:500 14px/20px var(--font);letter-spacing:.1px;background:var(--m-primary);color:var(--m-on-primary);cursor:pointer;text-decoration:none;
   transition:box-shadow .2s var(--ease),background-color .2s var(--ease)}
@@ -72,7 +72,7 @@ input:focus-visible,textarea:focus-visible{outline:none}
 .fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + var(--safe-b));box-shadow:var(--el3);
   border-radius:var(--r-l);padding:16px 24px;background:var(--m-primary-container);color:var(--m-on-primary-container);font:500 14px/20px var(--font);text-decoration:none}
 
-/* ---- barra de navegació ---- */
+/* ---- navigation bar ---- */
 .tabbar{position:fixed;left:0;right:0;bottom:0;background:var(--m-surface-container);
   display:flex;justify-content:center;gap:4px;padding:12px 12px calc(16px + var(--safe-b));z-index:5}
 .tabbar a{flex:1;max-width:180px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:0;
@@ -84,7 +84,7 @@ input:focus-visible,textarea:focus-visible{outline:none}
 .tabbar svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .tabbar a.act svg{stroke-width:2.3}
 
-/* ---- plafons / camps ---- */
+/* ---- panels / fields ---- */
 .panel{background:var(--m-surface-container-low);border-radius:var(--r-l);padding:20px;margin-bottom:14px}
 .hero{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .hero .name{font:400 24px/32px var(--font)}
@@ -106,7 +106,7 @@ textarea{min-height:112px;resize:vertical}
 .note.err{background:var(--m-error-container);color:var(--m-on-error-container)}
 .note.ok{background:var(--m-primary-container);color:var(--m-on-primary-container)}
 
-/* ---- historial ---- */
+/* ---- history ---- */
 .log{list-style:none;margin:0;padding:0}
 .log li{display:flex;gap:12px;justify-content:space-between;align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--m-outline-variant)}
 .log li:last-child{border:0}
@@ -114,7 +114,7 @@ textarea{min-height:112px;resize:vertical}
 .st{font:500 12px/16px var(--font);letter-spacing:.4px;white-space:nowrap}
 .st.ok{color:var(--m-primary)}.st.wait{color:var(--m-tertiary)}.st.fail{color:var(--m-error)}
 
-/* ---- opcions (llista de selecció) ---- */
+/* ---- options (selection list) ---- */
 .opt{display:flex;gap:16px;align-items:center;width:100%;text-align:left;font:inherit;color:var(--m-on-surface);
   background:var(--m-surface-container-low);border:0;border-radius:var(--r-l);padding:16px;margin-bottom:12px;cursor:pointer}
 .opt .ico{font-size:24px;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:var(--m-secondary-container);flex:none}
@@ -129,7 +129,7 @@ textarea{min-height:112px;resize:vertical}
 .radar::after{content:"";position:absolute;inset:0;border-radius:50%;border:2px solid var(--m-primary);animation:ping 1.4s ease-out infinite}
 @keyframes ping{from{transform:scale(.5);opacity:1}to{transform:scale(1.3);opacity:0}}
 
-/* ---- interruptor (switch M3) ---- */
+/* ---- switch (M3) ---- */
 .sw{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:10px 0}
 .tog{appearance:none;-webkit-appearance:none;width:52px;height:32px;border-radius:99px;background:var(--m-surface-container-highest);border:2px solid var(--m-outline);
   position:relative;cursor:pointer;flex:none;margin:0;transition:background-color .2s var(--ease),border-color .2s var(--ease)}
@@ -140,7 +140,7 @@ textarea{min-height:112px;resize:vertical}
 .tog:checked::after{left:24px;width:24px;height:24px;margin-top:-12px;background:var(--m-on-primary)}
 .tog:checked:active::after{width:28px;height:28px;margin-top:-14px;left:20px}
 
-/* ---- botons segmentats ---- */
+/* ---- segmented buttons ---- */
 .seg{display:flex;border:1px solid var(--m-outline);border-radius:99px;overflow:hidden}
 .seg button{flex:1;border:0;background:none;color:var(--m-on-surface);font:500 14px/20px var(--font);letter-spacing:.1px;padding:10px 12px;cursor:pointer;
   display:flex;align-items:center;justify-content:center;gap:6px}
@@ -148,7 +148,7 @@ textarea{min-height:112px;resize:vertical}
 .seg button.act{background:var(--m-secondary-container);color:var(--m-on-secondary-container)}
 .seg button.act::after{content:"✓";font-size:15px;line-height:1;order:-1}
 
-/* ---- aparença: tria de color ---- */
+/* ---- appearance: color choice ---- */
 .swatches{display:flex;gap:10px;flex-wrap:wrap;margin:6px 4px 4px}
 .swatch{width:40px;height:40px;border-radius:50%;border:0;padding:0;cursor:pointer;display:grid;place-items:center;color:#fff;font-size:20px;line-height:1;
   box-shadow:inset 0 0 0 2px color-mix(in srgb,#fff 25%,transparent);transition:transform .2s var(--ease)}
@@ -167,7 +167,7 @@ textarea{min-height:112px;resize:vertical}
 
 .reply{margin-top:8px;padding:10px 14px;border-radius:18px 18px 18px 4px;background:var(--m-secondary-container);color:var(--m-on-secondary-container);font-size:14px;line-height:20px;max-width:100%}
 
-/* ---- dictat per veu ---- */
+/* ---- voice dictation ---- */
 .msgbox{position:relative}
 .msgbox textarea{padding-right:132px;resize:none}
 .mic{position:absolute;right:12px;bottom:14px;width:48px;height:48px;border-radius:50%;border:0;background:var(--m-primary);color:var(--m-on-primary);display:grid;place-items:center;cursor:pointer;padding:0;box-shadow:var(--el1)}
@@ -183,11 +183,11 @@ textarea{min-height:112px;resize:vertical}
 .vbar .vact{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .vbar .rd{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--m-error);margin-right:8px}
 
-/* Avisos automàtics de la Iaia (temporitzador, recordatori, alerta del sistema) */
+/* Automatic notices from IAIA (timer, reminder, system alert) */
 .log .t.av{font-weight:500;margin-bottom:2px}
 .log li.avis-system .t.av{color:var(--m-error)}
 
-/* ---- Estat del sistema, Recordatoris i disseny adaptable ---- */
+/* ---- System status, Reminders and responsive design ---- */
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:14px}
 .tile{display:flex;align-items:center;gap:14px;min-height:72px;padding:14px 16px;border-radius:var(--r-l);background:var(--m-surface-container-low);text-decoration:none;color:inherit}
 .tile .ico{font-size:26px}.tile .meta{flex:1;min-width:0}.tile .name{font:500 16px/22px var(--font)}.tile .small{font-size:13px;line-height:18px;color:var(--m-on-surface-variant)}
@@ -221,7 +221,7 @@ textarea{min-height:112px;resize:vertical}
 @media (max-width:380px){.metric .mv{font-size:24px}.tile{padding:12px}}
 .tile .name{white-space:normal;overflow:visible;text-overflow:clip}
 
-/* ---- Recordatoris: gestió ---- */
+/* ---- Reminders: management ---- */
 .topact{display:flex;align-items:center;gap:10px}
 .plus{width:48px;height:48px;border-radius:50%;border:0;background:var(--m-primary);color:var(--m-on-primary);display:grid;place-items:center;cursor:pointer;box-shadow:var(--el1,none)}
 .plus svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:2.4;stroke-linecap:round}
@@ -245,7 +245,7 @@ textarea{min-height:112px;resize:vertical}
 .dlgbtns{display:flex;flex-direction:column;gap:10px}
 @media (max-width:380px){.two{grid-template-columns:1fr}}
 
-/* missatges de veu */
+/* voice messages */
 .mic.vm{right:68px;background:var(--m-secondary-container);color:var(--m-on-secondary-container)}
 .mic.vm.rec{background:var(--m-error);color:var(--m-on-error);animation:micpulse 1.2s infinite}
 .vp{display:flex;align-items:center;gap:10px;margin:8px 0 4px;min-width:0}
@@ -256,7 +256,7 @@ textarea{min-height:112px;resize:vertical}
 .vp-t{flex:none;font-size:12px;line-height:16px;color:var(--m-on-surface-variant);font-variant-numeric:tabular-nums;white-space:nowrap}
 .log li.aud .vcell{flex:1;min-width:0}
 .log li.aud .vact{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-/* Volum d'IAIA i filtre de missatges recents */
+/* IAIA volume and recent messages filter */
 .vbig{text-align:right;font-size:14px}
 .vbig b{font-size:28px;line-height:32px;font-variant-numeric:tabular-nums}
 .volrow{display:flex;align-items:center;gap:10px;margin:12px 0}
