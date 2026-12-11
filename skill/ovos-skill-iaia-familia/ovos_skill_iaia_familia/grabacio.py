@@ -1,11 +1,10 @@
-"""Gravació de la veu de la persona gran amb el micròfon d'IAIA (missatges de veu, issue #15).
+"""Recording of the elderly person's voice with the IAIA microphone (voice messages, issue #15).
 
-Sense dependències d'OVOS: es pot provar fora de la Pi. Tres peces:
-  * analitza(frames, ...)  -> decideix quan comença i quan acaba la veu (energia + soroll de fons adaptatiu).
-  * captura(...)           -> genera trames PCM llegint del micròfon (pw-record); sempre mata el procés en acabar.
-  * decideix(text)         -> interpreta la resposta de confirmació (envia / repeteix / escolta / cancel·la).
-Garanties: mai es grava més de MAX_S segons, i si ningú parla en ESPERA_S segons s'acaba sola.
-"""
+No OVOS dependencies: it can be tested off the Pi. Three pieces:
+  * analitza(frames, ...)  -> decides when the voice starts and ends (energy + adaptive background noise).
+  * captura(...)           -> generates PCM frames reading from the microphone (pw-record); always kills the process at the end.
+  * decideix(text)         -> interprets the confirmation answer (send / repeat / listen / cancel).
+Guarantees: never records more than MAX_S seconds, and if nobody speaks within ESPERA_S seconds it ends by itself."""
 import difflib
 import difflib
 import re
@@ -19,12 +18,12 @@ import numpy as np
 RATE = 16000
 FRAME_S = 0.03
 FRAME_BYTES = int(RATE * FRAME_S) * 2
-MAX_S = 60.0              # límit del missatge
-ESPERA_S = 8.0            # si ningú comença a parlar en aquest temps, s'abandona
-SILENCI_S = 1.8           # silenci després de parlar que tanca la gravació
-MIN_VEU_S = 0.5           # menys veu que això no és un missatge
+MAX_S = 60.0              # message limit
+ESPERA_S = 8.0            # if nobody starts speaking within this time, give up
+SILENCI_S = 1.8           # silence after speaking that ends the recording
+MIN_VEU_S = 0.5           # less voice than this is not a message
 PREROLL_S = 0.3
-MIN_LLINDAR = 450.0       # RMS mínim per considerar «veu» (el soroll de fons de la sala és ~300)
+MIN_LLINDAR = 450.0       # minimum RMS to count as "voice" (the room background noise is ~300)
 
 
 def _rms(frame):
@@ -33,8 +32,8 @@ def _rms(frame):
 
 
 def analitza(frames, max_s=MAX_S, espera_s=ESPERA_S, silenci_s=SILENCI_S, min_veu_s=MIN_VEU_S, now=time.monotonic):
-    """frames: iterable de trames PCM s16 mono 16 kHz de FRAME_BYTES. Torna (pcm, motiu, segons_de_veu).
-    motiu: 'silenci' (final natural) | 'max' (60 s) | 'sense_veu' | 'curt' | 'cancel' | 'fi' (s'acaben les trames)."""
+    """frames: iterable of PCM s16 mono 16 kHz frames of FRAME_BYTES. Returns (pcm, reason, seconds_of_voice).
+        reason: 'silenci' (natural end) | 'max' (60 s) | 'sense_veu' | 'curt' | 'cancel' | 'fi' (frames ran out)."""
     soroll, llindar = [], MIN_LLINDAR
     pre, out = [], []
     n_veu = 0
@@ -50,13 +49,13 @@ def analitza(frames, max_s=MAX_S, espera_s=ESPERA_S, silenci_s=SILENCI_S, min_ve
         r = _rms(fr)
         t = n * FRAME_S
         if not comencat:
-            if len(soroll) < 15:                    # primers 0,45 s: soroll de fons
+            if len(soroll) < 15:                    # first 0.45 s: background noise
                 soroll.append(r)
                 llindar = max(MIN_LLINDAR, 3.0 * float(np.median(soroll)))
             pre.append(fr)
             pre = pre[-int(PREROLL_S / FRAME_S):]
             seguit = seguit + 1 if r > llindar else 0
-            if seguit >= 5:                          # ~150 ms de veu seguida: ha començat
+            if seguit >= 5:                          # ~150 ms of continuous voice: it has started
                 comencat = True
                 out = list(pre)
                 n_veu = seguit
@@ -74,7 +73,7 @@ def analitza(frames, max_s=MAX_S, espera_s=ESPERA_S, silenci_s=SILENCI_S, min_ve
                 break
             if len(out) * FRAME_S >= max_s:
                 return b"".join(out), "max", n_veu * FRAME_S
-        if now() - t0 > max_s + espera_s + 10:       # tall de seguretat per rellotge, passi el que passi
+        if now() - t0 > max_s + espera_s + 10:       # wall-clock safety cut-off, no matter what
             break
     if not comencat:
         return b"", "sense_veu", 0.0
@@ -86,7 +85,7 @@ def analitza(frames, max_s=MAX_S, espera_s=ESPERA_S, silenci_s=SILENCI_S, min_ve
 
 
 def captura(cancel=None, source=None):
-    """Generador de trames del micròfon. Es pot aturar amb cancel (Event) o tancant el generador."""
+    """Microphone frame generator. Can be stopped with cancel (Event) or by closing the generator."""
     cmd = source or ["pw-record", "--rate", str(RATE), "--channels", "1", "--format", "s16", "-"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
     try:
@@ -113,7 +112,7 @@ def captura(cancel=None, source=None):
 
 
 def grava(path, cancel=None, source=None, **kw):
-    """Grava i desa un wav. Torna (ok, motiu, segons). Mai deixa el micròfon obert en sortir."""
+    """Records and stores a wav. Returns (ok, reason, seconds). Never leaves the microphone open on exit."""
     g = captura(cancel, source)
     try:
         pcm, motiu, veu = analitza(g, **kw)
@@ -131,7 +130,7 @@ def grava(path, cancel=None, source=None, **kw):
     return True, motiu, len(pcm) / 2 / RATE
 
 
-# ---------- Confirmació ----------
+# ---------- Confirmation ----------
 def _norm(s):
     s = unicodedata.normalize("NFKD", (s or "").lower().replace("'", " ").replace("’", " "))
     s = "".join(c for c in s if not unicodedata.combining(c))
@@ -146,11 +145,11 @@ _CANCELA = ("cancel", "deixa ho", "deixa ho estar", "descarta", "oblida", "no vu
             "no el vull", "res", "no cal")
 _ENVIA = ("envia", "envia l", "envia ho", "enviar lo", "enviar l", "endavant", "d acord", "dacord", "vale", "val", "ok",
           "esta be", "si", "clar", "perfecte", "si envia l", "si si")
-MAX_PARAULES_ENVIA = 4         # una confirmació és curta; una frase llarga (una altra ordre, soroll) no envia res
+MAX_PARAULES_ENVIA = 4         # a confirmation is short; a long phrase (another command, noise) sends nothing
 
 
 def decideix(text):
-    """Torna 'escolta' | 'repeteix' | 'cancela' | 'envia' | None (no s'ha entès). Només 'envia' envia res."""
+    """Returns 'escolta' | 'repeteix' | 'cancela' | 'envia' | None (not understood). Only 'envia' sends anything."""
     t = _norm(text)
     if not t:
         return None
@@ -173,8 +172,8 @@ _ARRELS = ("envia", "enviar", "enviael", "enviarlo", "enviaho")
 
 
 def _difusa(t):
-    """El STT sol deformar «envia» (En via, Anbia, En biol, Un dia...): amb una resposta MOLT curta que s'hi assembla, s'envia.
-    Mai amb frases que semblin una altra ordre (vull, missatge, hora...)."""
+    """The STT tends to distort "envia" (En via, Anbia, En biol, Un dia...): with a VERY short answer that resembles it, it is sent.
+        Never with phrases that look like another command (vull, missatge, hora...)."""
     ws = t.split()
     if not ws or len(ws) > 3 or any(w in _NO_CONFIRMA for w in ws):
         return None

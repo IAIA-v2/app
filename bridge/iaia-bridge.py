@@ -1,27 +1,26 @@
 #!/usr/bin/env python3
-"""iaia-bridge: puente MQTT <-> bus de mensajes de OVOS (Raspberry Pi de Iaia).
+"""iaia-bridge: MQTT <-> OVOS message bus bridge (IAIA Raspberry Pi).
 
-Qué hace
-  * Publica el estado del dispositivo (retenido) en  <prefix>/<device_id>/status
-      {"online": true, "ts": 1731930000, "ver": "0.1"}   cada 30 s (latido).
-    Si el puente muere o se pierde la red, el broker publica {"online": false}
-    (Last Will), así la app ve «Inactivo» en verde->gris.
-  * Escucha  <prefix>/<device_id>/cmd  con {"id","type":"say","text"} y hace que
-    Iaia lo diga en voz alta emitiendo un mensaje `speak` en el bus de OVOS.
-  * Llamada: {"type":"ask","text":...} -> Iaia dice el texto, escucha UNA respuesta y la devuelve
-    (ack stages: received, said, listening, reply{text}). Necesita la skill ovos-skill-iaia-familia.
-  * Ping: {"type":"ping"} -> responde {"stage":"pong","ok":true,"bus":...,"ver":...} sin hablar.
-  * Responde en  <prefix>/<device_id>/ack: primero {"stage":"received"} y, cuando
-    termina de hablar, {"stage":"said","ok":true}.
+What it does
+  * Publishes the device status (retained) on  <prefix>/<device_id>/status
+      {"online": true, "ts": 1731930000, "ver": "0.1"}   every 30 s (heartbeat).
+    If the bridge dies or the network drops, the broker publishes {"online": false}
+    (Last Will), so the app shows "Inactive".
+  * Listens on  <prefix>/<device_id>/cmd  for {"id","type":"say","text"} and makes
+    IAIA say it aloud by emitting a `speak` message on the OVOS bus.
+  * Call: {"type":"ask","text":...} -> IAIA says the text, listens for ONE answer and returns it
+    (ack stages: received, said, listening, reply{text}). Needs the ovos-skill-iaia-familia skill.
+  * Ping: {"type":"ping"} -> answers {"stage":"pong","ok":true,"bus":...,"ver":...} without speaking.
+  * Answers on  <prefix>/<device_id>/ack: first {"stage":"received"} and, when
+    it finishes speaking, {"stage":"said","ok":true}.
 
-Seguridad
-  * NO expone el bus de OVOS a Internet: el puente solo hace conexión SALIENTE al broker.
-  * Las credenciales viven en ~/.config/iaia-bridge.json (chmod 600), nunca en el repo.
-    Plantilla:
-      {"host": "<HOST_DEL_BROKER>", "port": 8883, "tls": true,
-       "username": "<USUARIO>", "password": "<PASSWORD>",
-       "device_id": "IAIA-XXXX-XXXX", "prefix": "iaia"}
-"""
+Security
+  * Does NOT expose the OVOS bus to the Internet: the bridge only makes an OUTGOING connection to the broker.
+  * Credentials live in ~/.config/iaia-bridge.json (chmod 600), never in the repo.
+    Template:
+      {"host": "<BROKER_HOST>", "port": 8883, "tls": true,
+       "username": "<USER>", "password": "<PASSWORD>",
+       "device_id": "IAIA-XXXX-XXXX", "prefix": "iaia"}"""
 import datetime as dt
 import collections
 import json
@@ -37,7 +36,7 @@ import paho.mqtt.client as mqtt
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import iaia_audio as AUD
 from iaia_common import esdeveniments as EVT
-from iaia_common import volum as VOL     # missatges de veu (emmagatzematge i trossos); interruptor: ~/.local/share/iaia-audio/audio_off
+from iaia_common import volum as VOL     # voice messages (storage and chunks); switch: ~/.local/share/iaia-audio/audio_off
 from ovos_bus_client import Message, MessageBusClient
 
 VERSION = "0.4"
@@ -45,10 +44,10 @@ CONF_PATH = os.path.expanduser(os.environ.get("IAIA_BRIDGE_CONF", "~/.config/iai
 HEARTBEAT_S = 30
 MAX_CHARS = 300
 SPEAK_TIMEOUT_S = 45
-ACCEPT_TIMEOUT_S = 4      # la skill iaia-familia debe responder en este tiempo
-START_TIMEOUT_S = 8       # tras la frase disparadora, la skill debe empezar en este tiempo
-TRIGGER_UTTERANCE = "inicia la trucada de la família"   # debe coincidir con locale/ca-ES/intents/trucada.intent de la skill
-REPLY_TIMEOUT_S = 60      # tiempo máximo esperando la respuesta de la persona
+ACCEPT_TIMEOUT_S = 4      # the iaia-familia skill must answer within this time
+START_TIMEOUT_S = 8       # after the trigger phrase, the skill must start within this time
+TRIGGER_UTTERANCE = "inicia la trucada de la família"   # must match locale/ca-ES/intents/trucada.intent of the skill
+REPLY_TIMEOUT_S = 60      # maximum time waiting for the person's answer
 
 with open(CONF_PATH) as f:
     CONF = json.load(f)
@@ -57,36 +56,36 @@ PREFIX = CONF.get("prefix", "iaia")
 T_STATUS = f"{PREFIX}/{DEVICE_ID}/status"
 T_CMD = f"{PREFIX}/{DEVICE_ID}/cmd"
 T_ACK = f"{PREFIX}/{DEVICE_ID}/ack"
-T_HISTORY = f"{PREFIX}/{DEVICE_ID}/history"        # Pi -> app, retenido (historial común)
-T_MESSAGES = f"{PREFIX}/{DEVICE_ID}/messages"     # Pi -> app: mensajes voluntarios (issue #7)
-APP_ACK_WAIT_S = 5        # tiempo esperando que la app confirme la recepción de un mensaje voluntario
-DUP_WINDOW_S = 30         # un mismo texto no se reenvía dentro de esta ventana
+T_HISTORY = f"{PREFIX}/{DEVICE_ID}/history"        # Pi -> app, retained (shared history)
+T_MESSAGES = f"{PREFIX}/{DEVICE_ID}/messages"     # Pi -> app: voluntary messages (issue #7)
+APP_ACK_WAIT_S = 5        # time waiting for the app to confirm receipt of a voluntary message
+DUP_WINDOW_S = 30         # the same text is not resent within this window
 MSG_MAX_CHARS = 500
-# Historial compartido (issue #7). La Pi es la única que escribe; se guarda en un fichero local (600) y,
-# solo si "history_publish" es true en la config, se publica retenido en iaia/<id>/history.
-HISTORY_MAX = 30                          # últimos 30 mensajes
-HISTORY_TTL_S = 7 * 24 * 3600             # caducidad: 7 días
+# Shared history (issue #7). Only the Pi writes it; it is kept in a local file (600) and,
+# only if "history_publish" is true in the config, published retained on iaia/<id>/history.
+HISTORY_MAX = 30                          # last 30 messages
+HISTORY_TTL_S = 7 * 24 * 3600             # expiry: 7 days
 
 
 def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-# ---- Texto -> frase apta para Piper (mismas reglas aprendidas en el proyecto) ----
+# ---- Text -> Piper-friendly sentence (same rules learned in the project) ----
 def prepare_for_tts(text: str) -> str:
     text = re.sub(r"\s+", " ", text).strip()[:MAX_CHARS]
-    text = re.sub(r"(\d+)\.(\d+)", r"\1 coma \2", text)   # 20.8 -> "20 coma 8" (el punto se lee como millar)
+    text = re.sub(r"(\d+)\.(\d+)", r"\1 coma \2", text)   # 20.8 -> "20 coma 8" (the dot is read as a thousands separator)
     if text and text[-1] not in ".!?":
-        text += "."                                       # sin punto final Piper puede acabar con un "rrrr"
+        text += "."                                       # without a final period Piper may end with an audible "rrrr"
     return text
 
 
-# ---- Bus de OVOS ----
+# ---- OVOS bus ----
 bus = MessageBusClient()
 bus.run_in_thread()
 audio_done = threading.Event()
 bus.on("recognizer_loop:audio_output_end", lambda m: audio_done.set())
-speak_lock = threading.Lock()   # una frase cada vez
+speak_lock = threading.Lock()   # one sentence at a time
 
 
 def bus_ok() -> bool:
@@ -106,8 +105,8 @@ def say(text: str) -> None:
         _speak(text)
 
 
-# ---- llamada: decir, escuchar y devolver la respuesta (necesita la skill ovos-skill-iaia-familia) ----
-asks = {}                      # id -> Queue de eventos de la skill
+# ---- call: say, listen and return the answer (needs the ovos-skill-iaia-familia skill) ----
+asks = {}                      # id -> Queue of skill events
 
 
 def _on_familia(name):
@@ -134,7 +133,7 @@ def _wait_event(q, want, timeout):
 
 
 def ask(mid: str, text: str) -> None:
-    """Dice el mensaje, escucha una respuesta y la publica. Mantiene el bloqueo de voz durante toda la llamada."""
+    """Says the message, listens for an answer and publishes it. Keeps the voice lock for the whole call."""
     with speak_lock:
         q = queue.Queue(); asks[mid] = q
         try:
@@ -144,19 +143,19 @@ def ask(mid: str, text: str) -> None:
                 if name == "reply":
                     return ack(mid, stage="reply", ok=False, error=d.get("error", "Error en la skill"))
             except queue.Empty:
-                log("La skill iaia-familia no respondió: digo el mensaje sin escuchar")
+                log("The iaia-familia skill did not answer: saying the message without listening")
                 _speak(text)
                 ack(mid, stage="said", ok=True)
                 return ack(mid, stage="reply", ok=False, error="Iaia ha dicho el mensaje, pero no puede escuchar: falta instalar la skill iaia-familia.")
-            # La skill solo puede capturar la respuesta si ovos-core le despacha una intención:
-            # enviamos la frase disparadora como si fuera una orden de voz.
+            # The skill can only capture the answer if ovos-core dispatches an intent to it:
+            # we send the trigger phrase as if it were a voice command.
             bus.emit(Message("recognizer_loop:utterance", {"utterances": [TRIGGER_UTTERANCE], "lang": "ca-ES"},
                              {"source": "audio", "destination": "skills", "client_name": "iaia-bridge"}))
             try:
                 _wait_event(q, "started", START_TIMEOUT_S)
             except queue.Empty:
                 bus.emit(Message("iaia.familia.cancel", {"id": mid}))
-                log("La skill no recibió la intención disparadora: digo el mensaje sin escuchar")
+                log("The skill did not receive the trigger intent: saying the message without listening")
                 _speak(text)
                 ack(mid, stage="said", ok=True)
                 return ack(mid, stage="reply", ok=False, error="Iaia ha dicho el mensaje, pero no pudo ponerse a escuchar (la orden interna no llegó a la skill).")
@@ -182,7 +181,7 @@ def ask(mid: str, text: str) -> None:
 # ---- MQTT ----
 def make_client() -> mqtt.Client:
     cid = f"iaia-bridge-{DEVICE_ID}"
-    transport = CONF.get("transport", "tcp")           # "tcp" (8883/1883) o "websockets" (p. ej. 443 tras un proxy)
+    transport = CONF.get("transport", "tcp")           # "tcp" (8883/1883) or "websockets" (e.g. 443 behind a proxy)
     try:
         return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cid, transport=transport)   # paho-mqtt >= 2
     except AttributeError:
@@ -193,15 +192,15 @@ client = make_client()
 if CONF.get("username"):
     client.username_pw_set(CONF["username"], CONF.get("password"))
 if CONF.get("tls", True):
-    client.tls_set()   # valida el certificado del broker con las CA del sistema
+    client.tls_set()   # validate the broker certificate with the system CAs
 if CONF.get("transport") == "websockets":
     client.ws_set_options(path=CONF.get("ws_path", "/mqtt"))
 client.reconnect_delay_set(min_delay=1, max_delay=int(CONF.get("reconnect_max_s", 120)))
 client.will_set(T_STATUS, json.dumps({"online": False, "ts": int(time.time())}), qos=1, retain=True)
 
 
-# ---- Telemetría de la Pi (apartado «Estat del sistema» de la app) ----
-# Va dentro del latido (status, retenido, cada 30 s) y no pasa nunca por el historial de mensajes.
+# ---- Pi telemetry ("System status" section of the app) ----
+# It goes inside the heartbeat (status, retained, every 30 s) and never through the message history.
 SYS_SERVICES = ("ovos-messagebus", "ovos-skills", "ovos-listener", "ovos-audio", "ovos-phal")
 last_sys = {}
 
@@ -249,25 +248,25 @@ def sys_snapshot():
 def publish_status(light=False):
     global last_sys
     try:
-        if not (light and last_sys):                   # light: solo cambió el volumen; no se recalculan los servicios
+        if not (light and last_sys):                   # light: only the volume changed; services are not recomputed
             last_sys = sys_snapshot()
     except Exception as e:
-        log("Telemetría: error", e)
+        log("Telemetry error", e)
     payload = {"online": bus_ok(), "ts": int(time.time()), "ver": VERSION}
-    payload["vol"] = VOL.get()                         # volum general d'IAIA (valor real aplicat i desat a la Pi)
+    payload["vol"] = VOL.get()                         # IAIA general volume (real value applied and stored on the Pi)
     if last_sys:
         payload["sys"] = last_sys
     client.publish(T_STATUS, json.dumps(payload), qos=1, retain=True)
 
 
-# ---- Recordatorios reales de la Pi (apartado «Recordatoris» de la app, solo consulta) ----
+# ---- Real reminders from the Pi ("Reminders" section of the app, read-only) ----
 REM_PATH = os.path.expanduser("~/.local/share/iaia-recordatoris/recordatoris.json")
 REM_KEEP_DONE = 20
 rem_mtime = 0
 
 
 def reminders_snapshot():
-    """Lista tal como está en el almacén de la skill (no se deduce del historial). Pendientes y últimos realizados."""
+    """List as stored by the skill (not inferred from the history). Pending ones and the latest done ones."""
     try:
         with open(REM_PATH, encoding="utf-8") as f:
             d = json.load(f)
@@ -276,7 +275,7 @@ def reminders_snapshot():
     except FileNotFoundError:
         return {"upd": int(time.time()), "items": []}
     except Exception as e:
-        log("Recordatorios ilegibles:", e)
+        log("Unreadable reminders:", e)
         return None
     try:
         from ovos_skill_iaia_recordatoris import parser as P
@@ -286,10 +285,10 @@ def reminders_snapshot():
     out = []
     for i in items:
         try:
-            if i.get("state") == "cancelled" or str(i.get("id", "")).startswith("e2e-"):   # cancelados y pruebas internas no se publican
+            if i.get("state") == "cancelled" or str(i.get("id", "")).startswith("e2e-"):   # cancelled ones and internal tests are not published
                 continue
             raw = i.get("reason") or ""
-            reason = (raw if i.get("src") == "app" else speak2(raw) or "").strip()      # los de voz se muestran en 2.ª persona
+            reason = (raw if i.get("src") == "app" else speak2(raw) or "").strip()      # voice-created ones are shown in the second person
             out.append({"id": i["id"], "when": i["when"], "reason": reason[:200], "state": i["state"], "fired": i.get("fired_at", ""),
                         "rep": i.get("rep") or {"freq": "once"}, "enabled": i.get("enabled", True), "rev": i.get("rev", 1),
                         "src": i.get("src", "voice"), "snd": i.get("snd") if i.get("snd") in SND_IDS else "defecte", "prio": i.get("prio") if i.get("prio") in ("normal", "important", "molt", "no") else "normal",
@@ -306,21 +305,21 @@ def ack(mid, **kw):
     hist_on_ack(mid, kw)
 
 
-# ---- Historial compartido (issue #7) ----
+# ---- Shared history (issue #7) ----
 HISTORY_PATH = os.path.expanduser(CONF.get("history_path", "~/.local/state/iaia-bridge/history.json"))
-HISTORY_PUBLISH = bool(CONF.get("history_publish", False))   # False = solo se guarda en la Pi, NO se publica en el broker
+HISTORY_PUBLISH = bool(CONF.get("history_publish", False))   # False = only stored on the Pi, NOT published to the broker
 hist_lock = threading.Lock()
-hist_items = []           # más nuevo primero: {id, kind: call|say|voluntary, text, t, from, state, reply, source, err}
+hist_items = []           # newest first: {id, kind: call|say|voluntary, text, t, from, state, reply, source, err}
 
 
-SEP_TTL_S = 30 * 24 * 3600           # historiales propios: alertas técnicas y avisos de recordatorios (no restan sitio a los 30 mensajes)
-SEP_MAX = 30                         # máximo por apartado
+SEP_TTL_S = 30 * 24 * 3600           # own histories: technical alerts and reminder notices (they do not take room from the 30 messages)
+SEP_MAX = 30                         # maximum per section
 SYS_ALERT_TTL_S, SYS_ALERT_MAX = SEP_TTL_S, SEP_MAX
 
 
 def _bucket(i):
-    """Cada apartado de la app tiene su propio historial: «system» (Estat del sistema), «reminder» (Recordatoris > Realitzats)
-    y el resto (Missatges recents: conversaciones, voluntarios y avisos de temporizador)."""
+    """Each section of the app has its own history: "system" (System status), "reminder" (Reminders > Done)
+        and the rest (Recent messages: conversations, voluntary messages and timer notices)."""
     if i.get("kind") == "alert" and i.get("category") in ("system", "reminder"):
         return i["category"]
     return "msg"
@@ -336,10 +335,10 @@ def _hist_prune_locked():
     keep = []
     for b, ttl, mx in (("msg", HISTORY_TTL_S, HISTORY_MAX), ("system", SEP_TTL_S, SEP_MAX), ("reminder", SEP_TTL_S, SEP_MAX)):
         keep += [i for i in hist_items if _bucket(i) == b and i.get("t", 0) >= now - ttl][:mx]
-    # un àudio sense fitxer ja no es pot reproduir: no es manté ni es publica (es deixa un marge per als que s'estan desant)
+    # an audio without a file can no longer be played: it is not kept or published (a margin is left for those being saved)
     keep = [i for i in keep if not (i.get("kind") == "audio" and now - i.get("t", now) > 120 and not AUD.exists(i["id"]))]
     kept_ids = {i["id"] for i in keep}
-    for i in hist_items:                                  # el fitxer d'un àudio caducat s'esborra amb el seu missatge
+    for i in hist_items:                                  # the file of an expired audio is deleted together with its message
         if i.get("kind") == "audio" and i["id"] not in kept_ids:
             AUD.delete(i["id"])
     hist_items[:] = sorted(keep, key=lambda i: i.get("t", 0), reverse=True)
@@ -354,11 +353,11 @@ def hist_load():
             hist_items[:] = [i for i in data.get("items", []) if isinstance(i, dict) and i.get("id")]
             hist_items.sort(key=lambda i: i.get("t", 0), reverse=True)
             _hist_prune_locked()
-        log("Historial cargado:", len(hist_items), "mensajes")
+        log("History loaded:", len(hist_items), "messages")
     except FileNotFoundError:
         pass
     except Exception as e:
-        log("Historial ilegible, empiezo vacío:", e)
+        log("Unreadable history, starting empty:", e)
 
 
 def _hist_save_locked():
@@ -371,15 +370,15 @@ def _hist_save_locked():
 
 
 def scan_unconfirmed():
-    """Recordatorios «Sense confirmació» del almacén: garantiza UNA alerta por aparición aunque el evento del bus se perdiera
-    (puente parado, reinicio). Deduplica por id (`rcu-<id>`) con el fichero de avisos vistos."""
+    """Reminders "without confirmation" in the store: guarantees ONE alert per occurrence even if the bus event was lost
+        (bridge stopped, restart). Deduplicates by id (`rcu-<id>`) with the seen-notices file."""
     try:
         with open(REM_PATH, encoding="utf-8") as f:
             d = json.load(f)
         items = d["items"] if isinstance(d, dict) else d
         from ovos_skill_iaia_recordatoris import ops as O, parser as P
         if not hasattr(O, "alert_texts"):
-            return                                   # versión de la skill sin confirmación por voz
+            return                                   # skill version without spoken confirmation
     except Exception:
         return
     for i in items:
@@ -397,14 +396,14 @@ def scan_unconfirmed():
 
 
 def hist_publish():
-    """Publica el historial retenido (QoS 1). Solo si history_publish está activado en la config."""
+    """Publishes the retained history (QoS 1). Only if history_publish is enabled in the config."""
     if not HISTORY_PUBLISH or not client.is_connected():
         return
     with hist_lock:
         _hist_prune_locked()
-        body = {"v": 1, "ts": int(time.time()), "items": [i for i in hist_items if not str(i.get("id", "")).startswith("e2e-")]}   # e2e-*: proves, no es publiquen
+        body = {"v": 1, "ts": int(time.time()), "items": [i for i in hist_items if not str(i.get("id", "")).startswith("e2e-")]}   # e2e-*: tests, not published
     if last_sys:
-        body["sys"] = last_sys                        # últimos datos técnicos: sobreviven al «offline» del latido
+        body["sys"] = last_sys                        # latest technical data: they survive the heartbeat's "offline"
     rem = reminders_snapshot()
     if rem is not None:
         body["reminders"] = rem
@@ -433,7 +432,7 @@ def hist_update(mid, **kw):
 
 
 def hist_on_ack(mid, kw):
-    """Convierte los ack finales de las órdenes de la app en estado del historial."""
+    """Turns the final acks of app commands into history state."""
     st = kw.get("stage")
     with hist_lock:
         it = next((i for i in hist_items if i.get("id") == mid), None)
@@ -456,25 +455,25 @@ def _from(cmd):
 hist_load()
 
 
-# ---- Mensajes voluntarios de la persona mayor hacia la app (issue #7) ----
-# Estados reales del envío (nunca se da por recibido solo porque el broker lo aceptó):
-#   published = el broker confirmó la publicación (PUBACK)    delivered = además la app confirmó la recepción
-app_waiters = {}          # id del mensaje -> Event, lo activa el ack de la app (cmd {"type":"msg_ack","id":...})
-recent_sent = {}          # texto normalizado -> hora del último envío (anti-duplicados)
+# ---- Voluntary messages from the elderly person to the app (issue #7) ----
+# Real delivery states (never considered received just because the broker accepted it):
+#   published = the broker confirmed the publication (PUBACK)    delivered = the app also confirmed receipt
+app_waiters = {}          # message id -> Event, set by the app ack (cmd {"type":"msg_ack","id":...})
+recent_sent = {}          # normalized text -> time of the last send (anti-duplicates)
 send_lock = threading.Lock()
 
 
 def send_to_app(texto, source="iaia_voluntary", mid=None, tipo="message", category=None, extra=None):
-    """Publica el mensaje en iaia/<id>/messages. Devuelve (publicado_en_broker, id, error)."""
+    """Publishes the message on iaia/<id>/messages. Returns (published_to_broker, id, error)."""
     mid = mid or f"m{int(time.time() * 1000):x}"
     if not client.is_connected():
-        log("ERROR send_to_app: sin conexión MQTT")
+        log("ERROR send_to_app: no MQTT connection")
         return False, mid, "Sin conexión con el broker"
     payload = {"id": mid, "type": tipo, "source": source, "text": str(texto), "ts": int(time.time())}
     if category:
-        payload["category"] = category                 # timer | reminder | system (avisos, issue #9)
+        payload["category"] = category                 # timer | reminder | system (notices, issue #9)
     if extra:
-        payload.update({k: v for k, v in extra.items() if k in ("title", "sub", "at")})   # alerta de recordatorio sin confirmar
+        payload.update({k: v for k, v in extra.items() if k in ("title", "sub", "at")})   # unconfirmed reminder alert
     try:
         res = client.publish(T_MESSAGES, json.dumps(payload, ensure_ascii=False), qos=1, retain=False)
         if res.rc != mqtt.MQTT_ERR_SUCCESS:
@@ -482,9 +481,9 @@ def send_to_app(texto, source="iaia_voluntary", mid=None, tipo="message", catego
             return False, mid, f"Error MQTT {res.rc}"
         res.wait_for_publish(timeout=5)
         if not res.is_published():
-            log("ERROR send_to_app: el broker no confirmó la publicación")
+            log("ERROR send_to_app: the broker did not confirm the publication")
             return False, mid, "El broker no confirmó la publicación"
-        log("send_to_app: publicado y confirmado por el broker", mid, source)
+        log("send_to_app: published and confirmed by the broker", mid, source)
         return True, mid, ""
     except Exception as e:
         log("ERROR send_to_app:", e)
@@ -507,7 +506,7 @@ def _do_app_send(data):
         for k in [k for k, t in recent_sent.items() if now - t > DUP_WINDOW_S]:
             recent_sent.pop(k, None)
         if key in recent_sent:
-            log("Mensaje duplicado ignorado")
+            log("Duplicate message ignored")
             return done(ok=False, stage="rejected", error="duplicat")
         recent_sent[key] = now
         ev = threading.Event(); app_waiters[sid] = ev
@@ -515,13 +514,13 @@ def _do_app_send(data):
         published, mid, err = send_to_app(text, source=source, mid=sid or None)
         if not published:
             with send_lock:
-                recent_sent.pop(key, None)      # el intento falló: permite reintentar
+                recent_sent.pop(key, None)      # the attempt failed: allow a retry
             return done(ok=False, stage="failed", error=err)
         if ev.wait(APP_ACK_WAIT_S):
-            log("La app confirmó la recepción", mid)
+            log("The app confirmed receipt", mid)
             hist_add({"id": mid, "kind": "voluntary", "source": source, "text": text, "from": "", "state": "delivered"})
             return done(ok=True, stage="delivered")
-        log("Publicado, pero la app no ha confirmado la recepción en", APP_ACK_WAIT_S, "s")
+        log("Published, but the app has not confirmed receipt within", APP_ACK_WAIT_S, "s")
         hist_add({"id": mid, "kind": "voluntary", "source": source, "text": text, "from": "", "state": "published"})
         return done(ok=True, stage="published")
     finally:
@@ -535,17 +534,17 @@ def on_app_send(message):
 bus.on("iaia.app.send", on_app_send)
 
 
-# ---- Avisos y alertas hacia la app (issue #9) ----
-# Categorías: timer (temporizador acabado), reminder (recordatorio), system (alerta del sistema).
-# Todo aviso se guarda SIEMPRE primero en el historial local (kind "alert"): si MQTT está caído se queda "pending" y se
-# publica al volver la conexión (el historial retenido se republica en on_connect y los pendientes se reenvían en vivo).
-# El envío en vivo (topic messages + msg_ack de la app) es un extra para el aviso inmediato; nunca bloquea la voz local.
+# ---- Notices and alerts to the app (issue #9) ----
+# Categories: timer (timer finished), reminder (reminder), system (system alert).
+# Every notice is ALWAYS stored first in the local history (kind "alert"): if MQTT is down it stays "pending" and is
+# published when the connection returns (the retained history is republished on on_connect and pending ones are resent live).
+# Live sending (topic messages + app msg_ack) is an extra for the immediate notice; it never blocks the local voice.
 STATE_DIR = os.path.expanduser("~/.local/state/iaia-bridge")
 SEEN_PATH = os.path.join(STATE_DIR, "avisos-vistos.json")
 MON_PATH = os.path.join(STATE_DIR, "monitor-estado.json")
 CATEGORIES = ("timer", "reminder", "system")
 notif_lock = threading.Lock()
-notif_seen = {}               # id -> hora; anti-duplicados también tras reiniciar el puente
+notif_seen = {}               # id -> time; anti-duplicates also after restarting the bridge
 
 
 def _load_json(path, default):
@@ -569,32 +568,32 @@ notif_seen.update(_load_json(SEEN_PATH, {}))
 
 
 def notify_app(category, text, nid, extra=None):
-    """Guarda el aviso en el historial compartido y lo envía a la app si hay conexión. Devuelve el estado final."""
+    """Stores the notice in the shared history and sends it to the app if there is a connection. Returns the final state."""
     text = " ".join(str(text).split())[:MSG_MAX_CHARS]
     nid = str(nid)
     if category not in CATEGORIES or not text:
-        log("Aviso rechazado (categoría o texto no válidos):", category)
+        log("Notice rejected (invalid category or text):", category)
         return "rejected"
     with notif_lock:
         now = time.time()
         for k in [k for k, t in notif_seen.items() if now - t > HISTORY_TTL_S]:
             notif_seen.pop(k, None)
         if nid in notif_seen:
-            log("Aviso duplicado ignorado:", nid)
+            log("Duplicate notice ignored:", nid)
             return "duplicate"
         notif_seen[nid] = now
         _save_json(SEEN_PATH, notif_seen)
     item = {"id": nid, "kind": "alert", "category": category, "source": "iaia_alert", "text": text, "from": "", "state": "pending"}
     if extra:
         item.update({k: v for k, v in extra.items() if k in ("title", "sub", "at") and v})
-    hist_add(item)                                     # persistente; se republica solo al volver MQTT
+    hist_add(item)                                     # persistent; republished on its own when MQTT returns
     return _push_alert(item)
 
 
 def _push_alert(item):
     nid = item["id"]
     if not client.is_connected():
-        log("Aviso guardado, pendiente de enviar (sin MQTT):", nid)
+        log("Notice stored, pending send (no MQTT):", nid)
         return "pending"
     ev = threading.Event()
     app_waiters[nid] = ev
@@ -602,18 +601,18 @@ def _push_alert(item):
         published, _, err = send_to_app(item["text"], source="iaia_alert", mid=nid, tipo="alert", category=item["category"],
                                               extra={k: item.get(k) for k in ("title", "sub", "at")})
         if not published:
-            log("Aviso pendiente:", nid, err)
+            log("Pending notice:", nid, err)
             return "pending"
         state = "delivered" if ev.wait(APP_ACK_WAIT_S) else "published"
         hist_update(nid, state=state)
-        log("Aviso", item["category"], state, nid)
+        log("Notice", item["category"], state, nid)
         return state
     finally:
         app_waiters.pop(nid, None)
 
 
 def flush_pending_alerts():
-    """Tras recuperar MQTT: reenvía en vivo los avisos que quedaron pendientes (la app los deduplica por id)."""
+    """After MQTT is back: resends live the notices that stayed pending (the app deduplicates them by id)."""
     with hist_lock:
         pend = [dict(i) for i in hist_items if i.get("kind") == "alert" and i.get("state") == "pending"]
     for it in reversed(pend):
@@ -630,9 +629,9 @@ def on_app_notify(message):
 bus.on("iaia.app.notify", on_app_notify)
 bus.on("iaia.reminders.changed", lambda m: threading.Thread(target=hist_publish, daemon=True).start())
 
-# -- temporizadores: el puente ve cuándo se crea (duración dicha) y cuándo caduca (diálogo expired_timer de ovos-skill-alerts).
-#    Si el temporizador se cancela, la skill no dice nada al caducar, así que no hay aviso.
-timers_made = []              # [(hora prevista de caducidad, texto de la duración)]
+# -- timers: the bridge sees when one is created (spoken duration) and when it expires (expired_timer dialog of ovos-skill-alerts).
+#    If the timer is cancelled, the skill says nothing on expiry, so there is no notice.
+timers_made = []              # [(expected expiry time, duration text)]
 
 
 def _on_timer_created(m):
@@ -658,7 +657,7 @@ def _on_speak_dialog(m):
     best = None
     for t in list(timers_made):
         if now - t[0] > 120:
-            timers_made.remove(t)                      # temporizador cancelado o ya pasado
+            timers_made.remove(t)                      # timer cancelled or already past
         elif abs(t[0] - now) <= 15 and (best is None or abs(t[0] - now) < abs(best[0] - now)):
             best = t
     if best:
@@ -666,7 +665,7 @@ def _on_speak_dialog(m):
         text = f"El temporitzador de {best[1]} ha finalitzat."
     else:
         text = "El temporitzador ha finalitzat."
-    nid = f"tm{int(now // 90)}{abs(hash(text)) % 100000}"      # la skill repite el diálogo cada 20 s: misma ventana de 90 s = mismo aviso
+    nid = f"tm{int(now // 90)}{abs(hash(text)) % 100000}"      # the skill repeats the dialog every 20 s: same 90 s window = same notice
     threading.Thread(target=notify_app, args=("timer", text, nid), daemon=True).start()
 
 
@@ -674,24 +673,24 @@ bus.on("ovos-skill-alerts.openvoiceos:create_timer", _on_timer_created)
 bus.on("speak", _on_speak_dialog)
 bus.on("ovos.utterance.speak", _on_speak_dialog)
 
-# -- vigilante ligero de errores importantes (un solo hilo, sin servicios nuevos) --
+# -- light watcher for important errors (a single thread, no new services) --
 MON = CONF.get("monitor", {}) if isinstance(CONF.get("monitor"), dict) else {}
 MON_ENABLED = bool(MON.get("enabled", True))
 MON_INTERVAL_S = float(MON.get("interval_s", 60))
-MON_GRACE_S = float(MON.get("grace_s", 180))          # tras arrancar el puente no se vigila nada (el arranque de OVOS es lento)
-MQTT_MIN_S = float(MON.get("mqtt_min_s", 120))      # caídas de MQTT más cortas que esto no se avisan
-MON_REPEAT_S = float(MON.get("repeat_s", 12 * 3600))  # si la misma incidencia sigue activa, un único recordatorio cada 12 h
+MON_GRACE_S = float(MON.get("grace_s", 180))          # nothing is watched after the bridge starts (OVOS startup is slow)
+MQTT_MIN_S = float(MON.get("mqtt_min_s", 120))      # MQTT outages shorter than this are not reported
+MON_REPEAT_S = float(MON.get("repeat_s", 12 * 3600))  # if the same incident is still active, a single reminder every 12 h
 SERVICES = {"ovos-messagebus": "el bus de missatges", "ovos-skills": "les habilitats d'IAIA", "ovos-listener": "el reconeixement de veu",
             "ovos-audio": "la síntesi de veu", "ovos-phal": "el maquinari (PHAL)"}
 TEMP_MAX_C, DISK_MAX_PCT = 80.0, 90.0
-ERR_WINDOW_S, ERR_MAX = 600, 5                          # 5 errores reales de STT/TTS en 10 min = fallo persistente
+ERR_WINDOW_S, ERR_MAX = 600, 5                          # 5 real STT/TTS errors in 10 min = persistent failure
 LOG_DIR = os.path.expanduser("~/.local/state/mycroft")
 STT_RX = re.compile(r"- ERROR - .*(Failed to open microphone|stt|transcri)", re.I)
 TTS_RX = re.compile(r"- ERROR - .*(tts|piper|aplay|pw-play|playback)", re.I)
-sim = {}                      # simulación controlada de pruebas: clave -> (valor, caduca)   (evento iaia.monitor.sim)
-mon_state = _load_json(MON_PATH, {})   # clave -> {"active": bool, "sent": ts}
-mon_bad = {}                  # clave -> comprobaciones malas seguidas
-mon_ok = {}                   # clave -> comprobaciones buenas seguidas
+sim = {}                      # controlled test simulation: key -> (value, expiry)   (iaia.monitor.sim event)
+mon_state = _load_json(MON_PATH, {})   # key -> {"active": bool, "sent": ts}
+mon_bad = {}                  # key -> consecutive bad checks
+mon_ok = {}                   # key -> consecutive good checks
 outage = {"since": None}
 
 
@@ -708,7 +707,7 @@ def _svc_active(name):
         r = subprocess.run(["systemctl", "--user", "is-active", name], capture_output=True, text=True, timeout=10)
         return r.stdout.strip() == "active"
     except Exception:
-        return True            # si no se puede comprobar, no se alerta
+        return True            # if it cannot be checked, no alert is raised
 
 
 def _temp_c():
@@ -728,7 +727,7 @@ def _disk_pct():
 
 
 def _recent_errors(fname, rx):
-    """Errores reales de las últimas líneas del log en los últimos ERR_WINDOW_S segundos."""
+    """Real errors from the last log lines within the last ERR_WINDOW_S seconds."""
     try:
         path = os.path.join(LOG_DIR, fname)
         with open(path, "rb") as f:
@@ -751,7 +750,7 @@ def _recent_errors(fname, rx):
 
 
 def _mon_update(key, bad, text, need_bad=3, need_ok=3):
-    """Dispara UNA alerta cuando la condición se mantiene need_bad revisiones seguidas; se rearma tras need_ok revisiones buenas."""
+    """Fires ONE alert when the condition holds for need_bad consecutive checks; re-arms after need_ok good checks."""
     st = mon_state.setdefault(key, {"active": False, "sent": 0})
     if bad:
         mon_ok[key] = 0
@@ -785,36 +784,36 @@ def monitor_once():
 
 def monitor_loop():
     time.sleep(MON_GRACE_S)
-    log("Vigilante de errores activo (cada", MON_INTERVAL_S, "s)")
+    log("Error watcher active (every", MON_INTERVAL_S, "s)")
     while True:
         try:
             monitor_once()
         except Exception as e:
-            log("Error en el vigilante:", e)
+            log("Error in the watcher:", e)
         time.sleep(MON_INTERVAL_S)
 
 
 def _on_sim(m):
     d = m.data
     sim[str(d.get("key"))] = (d.get("value"), time.time() + float(d.get("secs", 300)))
-    log("Simulación de prueba:", d.get("key"), d.get("value"))
+    log("Test simulation:", d.get("key"), d.get("value"))
 
 
 bus.on("iaia.monitor.sim", _on_sim)
 
 
 def _on_mqtt_cut(m):
-    """Solo para pruebas controladas: rompe el socket MQTT del puente (como una caída de red) y fuerza que la reconexión
-    automática de paho tarde N segundos. No toca el broker."""
+    """Only for controlled tests: breaks the bridge MQTT socket (like a network drop) and forces the paho automatic
+        reconnection to take N seconds. Does not touch the broker."""
     secs = int(float(m.data.get("secs", 10)))
 
     def run():
-        log("PRUEBA: corto MQTT", secs, "s")
+        log("TEST: cutting MQTT", secs, "s")
         client.reconnect_delay_set(min_delay=secs, max_delay=secs)
         try:
             client._sock.close()
         except Exception as e:
-            log("PRUEBA: no pude cortar el socket:", e)
+            log("TEST: could not cut the socket:", e)
         time.sleep(secs + 5)
         client.reconnect_delay_set(min_delay=1, max_delay=int(CONF.get("reconnect_max_s", 30)))
     threading.Thread(target=run, daemon=True).start()
@@ -831,41 +830,41 @@ def mqtt_outage_started():
 
 
 def mqtt_outage_ended():
-    """Al volver MQTT: avisa de una caída larga (las cortas, de red, no merecen alerta) y reenvía los avisos pendientes."""
+    """When MQTT is back: reports a long outage (short network ones are not worth an alert) and resends pending notices."""
     since, outage["since"] = outage["since"], None
     threading.Thread(target=flush_pending_alerts, daemon=True).start()
     if since and time.time() - since >= MQTT_MIN_S:
         mins = max(1, round((time.time() - since) / 60))
-        # en un hilo: on_connect corre en el hilo de red de paho, y esperar el PUBACK desde ahí lo bloquearía
+        # in a thread: on_connect runs in the paho network thread, and waiting for the PUBACK there would block it
         threading.Thread(target=notify_app, daemon=True, args=(
             "system", f"Alerta del sistema: la connexió amb el servidor s'ha perdut durant {mins} min i ja s'ha recuperat.",
             f"sys-mqtt-{int(since)}")).start()
 
 
 def on_disconnect(c, userdata, *args):
-    log("Desconectado del broker", args[-2] if len(args) >= 2 else "")
-    mqtt_outage_started()   # así un fallo de red ya no es silencioso
+    log("Disconnected from broker", args[-2] if len(args) >= 2 else "")
+    mqtt_outage_started()   # so a network failure is no longer silent
 
 
 def on_connect_fail(c, userdata, *args):
-    log("No se pudo conectar con el broker", CONF.get("host"), CONF.get("port"), "transporte:", CONF.get("transport", "tcp"))
+    log("Could not connect to the broker", CONF.get("host"), CONF.get("port"), "transport:", CONF.get("transport", "tcp"))
     mqtt_outage_started()
 
 
 def on_connect(c, userdata, flags, rc, *extra):
     failed = getattr(rc, "is_failure", None)
     if (failed if failed is not None else rc != 0):
-        log("Conexión rechazada:", rc)
+        log("Connection refused:", rc)
         return
-    log("Conectado al broker")
+    log("Connected to broker")
     c.subscribe(T_CMD, qos=1)
     publish_status()
-    hist_publish()                                     # restituye el historial retenido si el broker lo hubiera perdido
-    mqtt_outage_ended()                                # reenvía avisos pendientes y avisa de una caída larga
+    hist_publish()                                     # restore the retained history in case the broker lost it
+    mqtt_outage_ended()                                # resend pending notices and report a long outage
 
 
-# ---- Recordatorios desde la app: la skill iaia-recordatoris aplica la operación; aquí solo se reenvía y se confirma ----
-rem_waiters = {}               # opid -> [Event, resultado]
+# ---- Reminders from the app: the iaia-recordatoris skill applies the operation; here it is only forwarded and confirmed ----
+rem_waiters = {}               # opid -> [Event, result]
 REM_TIMEOUT_S = 8
 REM_FIELDS = ("op", "rid", "reason", "when_local", "rep", "rev", "enabled", "scope", "snd", "prio")
 SND_IDS = ("defecte", "campana", "suau", "digital", "melodia", "alerta")
@@ -882,8 +881,8 @@ bus.on("iaia.reminders.op.result", _on_rem_result)
 
 
 def do_rem(cmd):
-    """No caduca por antigüedad (las operaciones pueden venir de una cola guardada mientras la Pi estaba apagada):
-    son idempotentes porque la skill recuerda los opid ya aplicados."""
+    """Does not expire by age (operations may come from a queue stored while the Pi was off):
+        they are idempotent because the skill remembers the opids already applied."""
     opid = str(cmd.get("id", ""))
     if not opid or cmd.get("op") not in ("add", "edit", "toggle", "cancel"):
         return ack(opid, stage="rem", ok=False, error="invalid", msg="Operació no vàlida.")
@@ -893,28 +892,28 @@ def do_rem(cmd):
     try:
         bus.emit(Message("iaia.reminders.op", op))
         if not ev.wait(REM_TIMEOUT_S):
-            log("Recordatorio: la skill no respondió", opid)
+            log("Reminder: the skill did not answer", opid)
             return ack(opid, stage="rem", ok=False, error="no_disponible", msg="La Iaia no pot guardar-ho ara; es tornarà a provar.")
         res = rem_waiters[opid][1] or {}
         res.pop("opid", None)
-        log("Recordatorio", cmd.get("op"), cmd.get("rid"), "->", "ok" if res.get("ok") else res.get("error"))
+        log("Reminder", cmd.get("op"), cmd.get("rid"), "->", "ok" if res.get("ok") else res.get("error"))
         ack(opid, stage="rem", **res)
-        hist_publish()                                  # todos los familiares reciben ya la lista actualizada
+        hist_publish()                                  # all family members now receive the updated list
     finally:
         rem_waiters.pop(opid, None)
 
 
-# ---- Volum general d'IAIA (app <-> Pi) ----
+# ---- IAIA general volume (app <-> Pi) ----
 # app -> Pi:  cmd {type:"vol", id, op:"set"|"delta"|"reset"|"get", pct|delta, from, ts}
-# Pi -> app:  ack {id, stage:"vol", ok, pct, rev}   (només «ok» quan la Pi ja l'ha aplicat I desat)  +  status.vol {pct, rev, t, by}
-# El valor viu a iaia_common.volum (un sol lloc); la veu (skill iaia-volum) i l'app el canvien pel mateix camí.
+# Pi -> app:  ack {id, stage:"vol", ok, pct, rev}   ("ok" only once the Pi has applied AND stored it)  +  status.vol {pct, rev, t, by}
+# The value lives in iaia_common.volum (a single place); the voice (iaia-volum skill) and the app change it through the same path.
 vol_seen = collections.OrderedDict()
 vol_last = [VOL.get()["rev"]]
 
 
 def do_vol(cmd):
     mid = str(cmd.get("id", ""))
-    if mid in vol_seen:                                            # reenviament (QoS 1): no s'aplica dues vegades
+    if mid in vol_seen:                                            # resend (QoS 1): it is not applied twice
         return ack(mid, stage="vol", ok=True, **{k: v for k, v in VOL.get().items() if k in ("pct", "rev")}, dup=True)
     vol_seen[mid] = time.time()
     while len(vol_seen) > 200:
@@ -937,25 +936,25 @@ def do_vol(cmd):
     except (KeyError, TypeError, ValueError):
         return ack(mid, stage="vol", ok=False, error="invalid", msg="Valor de volum no vàlid.")
     except Exception as e:
-        log("Volum: error", e)
+        log("Volume error", e)
         return ack(mid, stage="vol", ok=False, error="error", msg="No s'ha pogut desar el volum.")
-    log("Volum:", op, "->", st["pct"], "%", by)
+    log("Volume:", op, "->", st["pct"], "%", by)
     ack(mid, stage="vol", ok=True, pct=st["pct"], rev=st["rev"])
     publish_status(light=True)
 
 
 def _on_vol_changed(m):
-    publish_status(light=True)                                               # canvi fet per veu: ho veuen tots els familiars
+    publish_status(light=True)                                               # change made by voice: all family members see it
 
 
 bus.on("iaia.volum.changed", _on_vol_changed)
 
 
-# ---- Missatges de veu (app <-> Iaia) ----
-# app -> Pi:  cmd {type:"audio", id, i, n, size, sha, data(base64), from, mime, dur}  (trossos; la cua de la app és persistent)
+# ---- Voice messages (app <-> IAIA) ----
+# app -> Pi:  cmd {type:"audio", id, i, n, size, sha, data(base64), from, mime, dur}  (chunks; the app queue is persistent)
 #             cmd {type:"audio", op:"status", id}   -> ack {stage:"audio", ok, state|missing}
-# Pi -> app:  ack {id, stage:"audio", ok, state:"received"}  quan l'àudio és complet, validat i desat
-# app <- Pi:  cmd {type:"audio_get", id:<petició>, aid[, need:[i,...]]} -> ack {id:<petició>, stage:"audio_data", aid, i, n, data, sha, size}
+# Pi -> app:  ack {id, stage:"audio", ok, state:"received"}  when the audio is complete, validated and stored
+# app <- Pi:  cmd {type:"audio_get", id:<request>, aid[, need:[i,...]]} -> ack {id:<request>, stage:"audio_data", aid, i, n, data, sha, size}
 AUDIO_CONF = CONF.get("audio") if isinstance(CONF.get("audio"), dict) else {}
 audio_waiters = {}               # aid -> {"acc": Event, "done": Event, "res": dict}
 PLAY_ACCEPT_S = 6
@@ -990,16 +989,16 @@ bus.on("iaia.audio.played", _on_audio_played)
 
 
 def _play_audio(aid, name):
-    """Demana a la skill que anunciï i reprodueixi l'àudio original (una sola vegada). Mai bloqueja el pont."""
+    """Asks the skill to announce and play the original audio (only once). Never blocks the bridge."""
     if not bus_ok():
-        return log("Àudio", aid, "desat; OVOS no respon: no es reprodueix")
+        return log("Audio", aid, "stored; OVOS does not answer: not played")
     w = {"acc": threading.Event(), "done": threading.Event(), "res": {}}
     audio_waiters[aid] = w
     try:
         bus.emit(Message("iaia.audio.play", {"id": aid, "from": name, "path": AUD.path_of(aid)}))
         if not w["acc"].wait(PLAY_ACCEPT_S):
-            bus.emit(Message("iaia.audio.cancel", {"id": aid}))        # cap skill l'ha agafat: que no soni més tard
-            return log("Àudio", aid, "no acceptat per cap skill; queda sense reproduir")
+            bus.emit(Message("iaia.audio.cancel", {"id": aid}))        # no skill took it: it must not play later
+            return log("Audio", aid, "not accepted by any skill; left unplayed")
         if w["done"].wait(PLAY_MAX_S):
             if w["res"].get("ok"):
                 _audio_played(aid, int(time.time()))
@@ -1007,13 +1006,13 @@ def _play_audio(aid, name):
                 hist_update(aid, state="received", err=str(w["res"].get("error", ""))[:120] or None)
         else:
             bus.emit(Message("iaia.audio.cancel", {"id": aid}))
-            log("Àudio", aid, "la reproducció no ha acabat a temps")
+            log("Audio", aid, "playback did not finish in time")
     finally:
         audio_waiters.pop(aid, None)
 
 
 def _audio_played(aid, ts):
-    """Reproducció correcta (estat tècnic). Idempotent: només compta si és posterior a l'última. NO implica confirmació."""
+    """Correct playback (technical state). Idempotent: only counts if later than the last one. Does NOT imply confirmation."""
     with hist_lock:
         it = next((i for i in hist_items if i.get("id") == aid and i.get("kind") == "audio"), None)
         if not it or ts <= int(it.get("tp", 0)):
@@ -1026,7 +1025,7 @@ def _audio_played(aid, ts):
 
 
 def _audio_confirmed(aid, ts):
-    """La persona gran ha dit que l'ha escoltat. No esborra res: l'àudio segueix disponible. Idempotent."""
+    """The elderly person said they listened to it. Deletes nothing: the audio stays available. Idempotent."""
     with hist_lock:
         it = next((i for i in hist_items if i.get("id") == aid and i.get("kind") == "audio" and i.get("dir") != "out"), None)
         if not it or it.get("conf") == "confirmed":
@@ -1038,7 +1037,7 @@ def _audio_confirmed(aid, ts):
 
 
 def apply_audio_events():
-    """Aplica la cua en disc d'estats fets per les skills (bústia, confirmacions de viva veu). Reintentable i idempotent."""
+    """Applies the on-disk queue of states made by the skills (mailbox, spoken confirmations). Retryable and idempotent."""
     n = 0
     for e in EVT.drain():
         try:
@@ -1048,7 +1047,7 @@ def apply_audio_events():
             elif e.get("ev") == "confirm":
                 n += _audio_confirmed(aid, ts)
         except Exception as ex:
-            log("Esdeveniment d'àudio il·legible:", ex)
+            log("Unreadable audio event:", ex)
     return n
 
 
@@ -1059,7 +1058,7 @@ def do_audio(cmd):
     aid = str(cmd.get("id", ""))
     if not AUD.enabled(AUDIO_CONF):
         return audio_ack(aid, ok=False, error="desactivat", msg="Els missatges de veu estan desactivats a la Iaia.")
-    if cmd.get("op") == "status":                     # l'app pregunta què falta d'una pujada
+    if cmd.get("op") == "status":                     # the app asks what is missing from an upload
         it = _audio_item(aid)
         if it and AUD.exists(aid):
             return audio_ack(aid, ok=True, state=it.get("state", "received"), dur=it.get("dur"))
@@ -1070,16 +1069,16 @@ def do_audio(cmd):
     if st == "partial":
         return
     if st == "error":
-        log("Àudio rebutjat", aid, res.get("code"))
+        log("Audio rejected", aid, res.get("code"))
         return audio_ack(aid, ok=False, error=res.get("code", "error"), msg=res.get("msg", "No s'ha pogut rebre l'àudio."))
-    if st == "exists":                                # reenviament després d'una reconnexió: no es duplica ni es torna a reproduir
+    if st == "exists":                                # resend after a reconnection: it is not duplicated nor played again
         it = _audio_item(aid)
         return audio_ack(aid, ok=True, state=(it or {}).get("state", "received"), dur=(it or {}).get("dur"), dup=True)
     name = _from(cmd)
     hist_add({"id": aid, "kind": "audio", "dir": "in", "text": "Missatge de veu", "from": name, "dur": res["dur"],
               "size": res["size"], "mime": res["mime"], "state": "received", "conf": "pending", "t": int(time.time())})
     audio_ack(aid, ok=True, state="received", dur=res["dur"])
-    log("Àudio rebut", aid, f"{res['dur']}s", name)
+    log("Audio received", aid, f"{res['dur']}s", name)
     _play_audio(aid, name)
 
 
@@ -1090,7 +1089,7 @@ def do_audio_get(cmd):
         client.publish(T_ACK, json.dumps({"id": rid, "stage": "audio_data", "aid": aid, "ok": False, "error": code, "msg": msg}), qos=1)
     if not AUD.enabled(AUDIO_CONF):
         return fail("desactivat", "Els missatges de veu estan desactivats a la Iaia.")
-    if not _audio_item(aid):                         # només es serveixen àudios de l'historial d'aquesta Iaia
+    if not _audio_item(aid):                         # only audios from this IAIA's history are served
         return fail("no_existeix", "Aquest àudio ja no està disponible.")
     chunks = AUD.read_chunks(aid)
     if chunks is None:
@@ -1103,7 +1102,7 @@ def do_audio_get(cmd):
 
 
 def _on_audio_out(m):
-    """La skill ha gravat un missatge de veu de la persona gran: es converteix, es desa i s'afegeix a l'historial."""
+    """The skill recorded a voice message from the elderly person: it is converted, stored and added to the history."""
     aid, src = str(m.data.get("id", "")), str(m.data.get("path", ""))
     def run():
         if not AUD.enabled(AUDIO_CONF):
@@ -1122,7 +1121,7 @@ apply_audio_events()
 with hist_lock:
     _n = AUD.sweep_orphans([i["id"] for i in hist_items if i.get("kind") == "audio"])
 if _n:
-    log("Àudios orfes esborrats:", _n)
+    log("Orphan audios deleted:", _n)
 
 
 def handle_cmd(payload: bytes):
@@ -1130,26 +1129,26 @@ def handle_cmd(payload: bytes):
         cmd = json.loads(payload)
         mid = cmd["id"]
     except Exception:
-        return log("Comando ilegible, ignorado")
-    if cmd.get("type") == "push":                                  # suscripciones Web Push: las gestiona el servicio iaia-push, no el puente
+        return log("Unreadable command, ignored")
+    if cmd.get("type") == "push":                                  # Web Push subscriptions: handled by the iaia-push service, not the bridge
         return
-    if cmd.get("type") == "rem":                                   # operaciones de recordatorios desde la app (cola persistente del móvil)
+    if cmd.get("type") == "rem":                                   # reminder operations from the app (the phone's persistent queue)
         return do_rem(cmd)
-    if cmd.get("type") == "vol":                                   # volum general d'IAIA des de l'app
+    if cmd.get("type") == "vol":                                   # IAIA general volume from the app
         return do_vol(cmd)
-    if cmd.get("type") == "audio":                                 # missatge de veu des de l'app (trossos; no caduca: ve d'una cua persistent)
+    if cmd.get("type") == "audio":                                 # voice message from the app (chunks; does not expire: it comes from a persistent queue)
         return do_audio(cmd)
-    if cmd.get("type") == "audio_get":                             # l'app demana un àudio de l'historial
+    if cmd.get("type") == "audio_get":                             # the app requests an audio from the history
         return do_audio_get(cmd)
-    if cmd.get("type") == "msg_ack":                               # la app confirma que recibió un mensaje voluntario
+    if cmd.get("type") == "msg_ack":                               # the app confirms it received a voluntary message
         ev = app_waiters.get(str(mid))
         if ev:
             ev.set()
         return
-    if cmd.get("type") == "ping":                                  # ping/pong: responde al instante y no habla
+    if cmd.get("type") == "ping":                                  # ping/pong: answers instantly and does not speak
         if abs(time.time() - cmd.get("ts", time.time())) > 120:
             return ack(mid, stage="pong", ok=False, error="Ping caducado")
-        log("Ping recibido")
+        log("Ping received")
         return ack(mid, stage="pong", ok=True, bus=bus_ok(), ver=VERSION, ts=int(time.time()))
     if cmd.get("type") == "ask" and str(cmd.get("text", "")).strip():
         if abs(time.time() - cmd.get("ts", time.time())) > 120:
@@ -1158,23 +1157,23 @@ def handle_cmd(payload: bytes):
         ack(mid, stage="received")
         try:
             ask(mid, str(cmd["text"]))
-            log("Llamada terminada:", str(cmd["text"])[:60])
+            log("Call finished:", str(cmd["text"])[:60])
         except Exception as e:
-            log("Error en la llamada:", e)
+            log("Call error:", e)
             ack(mid, stage="reply", ok=False, error=str(e))
         return
     if cmd.get("type") != "say" or not str(cmd.get("text", "")).strip():
         return ack(mid, ok=False, error="Comando no válido")
-    if abs(time.time() - cmd.get("ts", time.time())) > 120:      # evita repeticiones de mensajes viejos
+    if abs(time.time() - cmd.get("ts", time.time())) > 120:      # avoids repeats of old messages
         return ack(mid, ok=False, error="Mensaje caducado")
     hist_add({"id": mid, "kind": "say", "text": str(cmd["text"])[:MAX_CHARS], "from": _from(cmd), "state": "received"})
     ack(mid, stage="received")
     try:
         say(str(cmd["text"]))
         ack(mid, stage="said", ok=True)
-        log("Dicho:", str(cmd["text"])[:60])
+        log("Said:", str(cmd["text"])[:60])
     except Exception as e:
-        log("Error al hablar:", e)
+        log("Error while speaking:", e)
         ack(mid, stage="said", ok=False, error=str(e))
 
 
@@ -1190,7 +1189,7 @@ client.on_message = on_message
 
 def stop(*_):
     try:
-        hist_publish()                                 # deja en el historial retenido los últimos datos antes de apagarse
+        hist_publish()                                 # leaves the latest data in the retained history before shutting down
     except Exception:
         pass
     try:
@@ -1218,17 +1217,17 @@ while True:
     except OSError:
         m = 0
     hb_n += 1
-    if m != rem_mtime:                                 # cambió el almacén de recordatorios (por si se perdió el evento del bus)
+    if m != rem_mtime:                                 # the reminders store changed (in case the bus event was lost)
         rem_mtime = m
         changed = True
         scan_unconfirmed()
-    apply_audio_events()                               # estats fets per les skills que no han arribat pel bus
+    apply_audio_events()                               # states made by the skills that did not arrive through the bus
     _v = VOL.get()["rev"]
-    if _v != vol_last[0]:                               # canvi del volum que no ha arribat pel bus
+    if _v != vol_last[0]:                               # volume change that did not arrive through the bus
         vol_last[0] = _v
         publish_status(light=True)
-    if hb_n % 120 == 0:                                # cada hora: fitxers d'àudio sense missatge
+    if hb_n % 120 == 0:                                # every hour: audio files without a message
         with hist_lock:
             AUD.sweep_orphans([i["id"] for i in hist_items if i.get("kind") == "audio"])
-    if changed or hb_n % 10 == 0:                      # y cada 5 min, para que el historial retenido lleve datos técnicos recientes
+    if changed or hb_n % 10 == 0:                      # and every 5 min, so the retained history carries recent technical data
         hist_publish()

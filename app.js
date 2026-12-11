@@ -1,16 +1,16 @@
 'use strict';
-/* Iaia Remoto — prototipo PWA v0.1
-   Dos "transportes" con la misma interfaz:
-   - Demo: dispositivos simulados en el propio navegador (para probar la interfaz).
-   - Mqtt: broker MQTT por WebSocket seguro (wss://) -> puente iaia-bridge.py en la Raspberry. */
+/* IAIA app (PWA) — prototype v0.1
+   Two "transports" with the same interface:
+   - Demo: simulated devices in the browser itself (to try the interface).
+   - Mqtt: MQTT broker over secure WebSocket (wss://) -> iaia-bridge.py on the Raspberry. */
 
-const BT_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';   // UUID provisional (hay que definir el definitivo)
+const BT_SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';   // provisional UUID (the final one must be defined)
 const BT_PAIR_CHAR = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 const CODE_RE = /^IAIA-[A-Z0-9]{4}-[A-Z0-9]{4}$/;
-const STALE_MS = 90000;           // sin latido en 90 s => inactivo
+const STALE_MS = 90000;           // no heartbeat in 90 s => inactive
 const PRESETS = ['Hello World', 'Hola, bon dia!', "És hora de prendre la medicació.", "Truco d'aquí a una estona."];
 
-/* ---------- aspecto (Material You) ---------- */
+/* ---------- look and feel (Material You) ---------- */
 const SEEDS = { verd: ['Verd', '#316a42'], blau: ['Blau', '#445e91'], lila: ['Lila', '#65558f'], rosa: ['Rosa', '#8d4a5d'], taronja: ['Taronja', '#8b4f26'], turquesa: ['Turquesa', '#006a63'] };
 const SCHEMES = [['system', 'Sistema'], ['light', 'Clar'], ['dark', 'Fosc']];
 const theme = Object.assign({ seed: 'verd', scheme: 'system' }, (() => { try { return JSON.parse(localStorage.getItem('iaia.theme')) || {}; } catch { return {}; } })());
@@ -20,19 +20,19 @@ function applyTheme() {
   const r = document.documentElement;
   r.dataset.seed = theme.seed;
   if (theme.scheme === 'system') delete r.dataset.scheme; else r.dataset.scheme = theme.scheme;
-  const c = getComputedStyle(r).getPropertyValue('--m-surface').trim();   // la barra del navegador/PWA toma el color de la superficie
+  const c = getComputedStyle(r).getPropertyValue('--m-surface').trim();   // the browser/PWA bar takes the surface color
   const m = document.querySelector('meta[name="theme-color"]'); if (m && c) m.content = c;
 }
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
 
-/* ---------- utilidades ---------- */
+/* ---------- utilities ---------- */
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Math.random().toString(36).slice(2, 10);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const store = {
   load(k, d) { try { const v = JSON.parse(localStorage.getItem('iaia.' + k)); return v ?? d; } catch { return d; } },
-  save(k, v) { try { localStorage.setItem('iaia.' + k, JSON.stringify(v)); } catch { /* sin almacenamiento */ } }
+  save(k, v) { try { localStorage.setItem('iaia.' + k, JSON.stringify(v)); } catch { /* no storage */ } }
 };
 function ago(ts) {
   if (!ts) return 'mai';
@@ -47,25 +47,25 @@ function hhmm(ts) { return new Date(ts).toLocaleTimeString('ca', { hour: '2-digi
 let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2600); }
 
-/* ---------- estado ---------- */
+/* ---------- state ---------- */
 const S = {
   devices: store.load('devices', []),                 // [{id, name}]
-  hist: store.load('hist', {}),                       // {id: [ítems]} historial común de la Iaia (lo publica la Pi, retenido en iaia/<id>/history)
+  hist: store.load('hist', {}),                       // {id: [items]} shared IAIA history (published by the Pi, retained on iaia/<id>/history)
   logs: store.load('logs', {}),                       // {id: [{mid,text,t,state,err}]}
   settings: Object.assign({ mode: 'demo', url: '', user: '', pass: '', prefix: 'iaia', sound: true, name: '' }, store.load('settings', {})),
-  vol: store.load('vol', {}),                         // {id: {pct, rev, ts}} volum general d'IAIA: l'últim valor que la Pi ha confirmat
-  volp: {},                                           // {id: {target, busy}} canvi de volum en curs (fins que la Pi el confirma)
-  logf: {},                                           // {id: 'all'|'pend'|'conf'} filtre de Missatges recents
-  sys: store.load('sys', {}),                         // {id: telemetria de la Pi (temp, ram, disc, serveis); ultimes dades conegudes}
-  rem: store.load('rem', {}),                         // {id: {upd, items}} recordatoris reals de la Pi (nomes consulta)
-  remq: store.load('remq', {}),                       // {id: [operacions de recordatoris pendents de sincronitzar]} (cua persistent al mòbil)
-  remfail: store.load('remfail', {}),                 // {id: [{opid, text, msg}]} operacions que la Iaia ha rebutjat (es mostren fins que l'usuari les tanca)
-  audq: store.load('audq', {}),                       // {id: [missatges de veu pendents d'enviar a la Iaia]} (els àudios són a IndexedDB)
-  remui: null, remdlg: null,                          // formulari obert / diàleg de confirmació (no es desen)
+  vol: store.load('vol', {}),                         // {id: {pct, rev, ts}} IAIA general volume: the last value the Pi confirmed
+  volp: {},                                           // {id: {target, busy}} volume change in progress (until the Pi confirms it)
+  logf: {},                                           // {id: 'all'|'pend'|'conf'} Recent messages filter
+  sys: store.load('sys', {}),                         // {id: Pi telemetry (temp, ram, disk, services); last known data}
+  rem: store.load('rem', {}),                         // {id: {upd, items}} real reminders from the Pi (read-only)
+  remq: store.load('remq', {}),                       // {id: [reminder operations pending sync]} (persistent queue on the phone)
+  remfail: store.load('remfail', {}),                 // {id: [{opid, text, msg}]} operations IAIA rejected (shown until the user closes them)
+  audq: store.load('audq', {}),                       // {id: [voice messages pending to send to IAIA]} (the audios are in IndexedDB)
+  remui: null, remdlg: null,                          // open form / confirmation dialog (not stored)
   status: {},                                         // {id: {online, ts}}
-  pings: {},                                          // {id: [{t, ms, ok, bus, ver, err}]} (solo en memoria)
+  pings: {},                                          // {id: [{t, ms, ok, bus, ver, err}]} (memory only)
   conn: { kind: 'demo', msg: '' },
-  add: { step: 1, method: null, code: '', name: 'Iaia', busy: false, err: '', found: '' },
+  add: { step: 1, method: null, code: '', name: 'IAIA', busy: false, err: '', found: '' },
   tr: null
 };
 const dev = id => S.devices.find(d => d.id === id);
@@ -75,14 +75,14 @@ function setConn(kind, msg = '') { S.conn = { kind, msg }; refresh(); }
 const saveDevices = () => store.save('devices', S.devices);
 const saveLogs = () => store.save('logs', S.logs);
 
-/* ---------- transporte DEMO ---------- */
+/* ---------- DEMO transport ---------- */
 function demoSpeak(text) {
   if (!S.settings.sound || !('speechSynthesis' in window)) return;
   try {
     const u = new SpeechSynthesisUtterance(text); u.lang = 'ca-ES'; u.rate = .9;
     const v = speechSynthesis.getVoices().find(v => /^ca/i.test(v.lang)); if (v) u.voice = v;
     speechSynthesis.cancel(); speechSynthesis.speak(u);
-  } catch { /* sin voz */ }
+  } catch { /* no voice */ }
 }
 class Demo {
   constructor() { this.sim = store.load('sim', {}); this.t = null; }
@@ -104,7 +104,7 @@ class Demo {
     await sleep(120 + Math.random() * 300);
     return { ms: Math.round(performance.now() - t0), bus: true, ver: 'demo' };
   }
-  async ask(id, text, cb) {   // llamada simulada: dice, escucha y «responde» la persona
+  async ask(id, text, cb) {   // simulated call: says, listens and the person "answers"
     if (!this.isOn(id)) throw new Error('El dispositiu està inactiu.');
     cb('sent'); await sleep(350);
     cb('delivered'); await sleep(900 + text.length * 35);
@@ -131,7 +131,7 @@ class Demo {
   async audGet(id, aid) { const b = await audBlob.get('cache', aid); if (!b) throw new Error('Aquest àudio ja no està disponible.'); return b; }
 }
 
-/* ---------- transporte MQTT (real) ---------- */
+/* ---------- MQTT transport (real) ---------- */
 function loadMqttLib() {
   if (window.mqtt) return Promise.resolve();
   return new Promise((ok, ko) => {
@@ -165,34 +165,34 @@ class Mqtt {
     const [, id, kind] = topic.split('/');
     if (kind === 'status') {
       const o = { online: !!j.online, ts: j.ts ? j.ts * 1000 : Date.now() };
-      if (j.sys && typeof j.sys === 'object') { S.sys[id] = j.sys; store.save('sys', S.sys); }   // el «offline» del Last Will no porta dades: es conserven les últimes
+      if (j.sys && typeof j.sys === 'object') { S.sys[id] = j.sys; store.save('sys', S.sys); }   // the Last Will "offline" carries no data: the last ones are kept
       if (j.vol && typeof j.vol.pct === 'number') { S.vol[id] = { pct: j.vol.pct, rev: j.vol.rev || 0, ts: o.ts }; store.save('vol', S.vol); const vp = S.volp[id]; if (vp && !vp.busy && !vp.drag) delete S.volp[id]; }
       setStatus(id, o);
       if (o.online) { remFlush(id); audFlush(id); }
     }
     if (kind === 'ack' && this.pending.has(j.id)) this.pending.get(j.id)(j);
-    if (kind === 'history' && Array.isArray(j.items)) {        // historial común (retenido): lo ven todos los familiares con esta Iaia
+    if (kind === 'history' && Array.isArray(j.items)) {        // shared history (retained): all family members with this IAIA see it
       const prevIds = new Set((S.hist[id] || []).map(i => i.id)), had = (S.hist[id] || []).length > 0;
       S.hist[id] = j.items.filter(i => i && i.id && typeof i.text === 'string');
       store.save('hist', S.hist);
-      if (had && S.hist[id].some(i => i.kind === 'audio' && i.dir === 'out' && !prevIds.has(i.id))) toast('🎤 Nou missatge de veu de la Iaia');
+      if (had && S.hist[id].some(i => i.kind === 'audio' && i.dir === 'out' && !prevIds.has(i.id))) toast('🎤 Nou missatge de veu de la IAIA');
       audGC();
       if (j.sys && j.sys.ts && (!S.sys[id] || j.sys.ts > (S.sys[id].ts || 0))) { S.sys[id] = j.sys; store.save('sys', S.sys); }
       if (j.reminders && Array.isArray(j.reminders.items)) { S.rem[id] = j.reminders; store.save('rem', S.rem); }
       refresh();
     }
-    if (kind === 'messages' && j.id && typeof j.text === 'string' && j.text.trim()) {   // mensaje que la persona mayor envía por iniciativa propia
-      // confirmación de recepción: la Iaia solo da el mensaje por entregado cuando la app lo confirma (se envía siempre, también si es un duplicado)
+    if (kind === 'messages' && j.id && typeof j.text === 'string' && j.text.trim()) {   // message the elderly person sends on their own initiative
+      // receipt confirmation: IAIA only considers the message delivered when the app confirms it (always sent, even if it is a duplicate)
       this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify({ id: j.id, type: 'msg_ack', ts: Math.floor(Date.now() / 1000) }), { qos: 1 });
       const logs = S.logs[id] || [];
-      if (logs.some(e => e.mid === j.id)) return;                                        // ya mostrado (reentrega QoS 1)
-      const cat = AVIS[j.category] ? j.category : '';       // avís automàtic (issue #9): temporitzador, recordatori o alerta del sistema
+      if (logs.some(e => e.mid === j.id)) return;                                        // already shown (QoS 1 redelivery)
+      const cat = AVIS[j.category] ? j.category : '';       // automatic notice (issue #9): timer, reminder or system alert
       addLog(id, { mid: j.id, text: j.text, t: j.ts ? j.ts * 1000 : Date.now(), state: cat ? 'alert' : 'incoming', source: j.source || '', cat });
-      toast(cat ? AVIS[cat][0] + ' ' + (j.title ? j.title + ': ' : '') + j.text.slice(0, 80) : 'Missatge de la Iaia: ' + j.text.slice(0, 80));
+      toast(cat ? AVIS[cat][0] + ' ' + (j.title ? j.title + ': ' : '') + j.text.slice(0, 80) : 'Missatge de la IAIA: ' + j.text.slice(0, 80));
       refresh();
     }
   }
-  remSend(id, op) {   // envia una operació de recordatoris i espera la confirmació de la Iaia (ack stage «rem»)
+  remSend(id, op) {   // sends a reminder operation and waits for IAIA's confirmation (ack stage "rem")
     if (!this.connected) return Promise.reject(new Error('offline'));
     return new Promise((res, rej) => {
       const to = setTimeout(() => { this.pending.delete(op.id); rej(new Error('timeout')); }, 12000);
@@ -200,7 +200,7 @@ class Mqtt {
       this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify(Object.assign({}, op, { type: 'rem', ts: Math.floor(Date.now() / 1000), from: S.settings.name || '' })), { qos: 1 });
     });
   }
-  volSend(id, op) {   // ordre de volum general; només es dona per aplicada quan la Pi la confirma (ack stage «vol»)
+  volSend(id, op) {   // general volume command; it is only considered applied when the Pi confirms it (ack stage "vol")
     if (!this.connected) return Promise.reject(new Error('offline'));
     const oid = 'v' + uid();
     return new Promise((res, rej) => {
@@ -209,13 +209,13 @@ class Mqtt {
       this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify(Object.assign({}, op, { id: oid, type: 'vol', ts: Math.floor(Date.now() / 1000), from: S.settings.name || '' })), { qos: 1 });
     });
   }
-  audWait(aid, ms) {   // espera l'ack final de la pujada d'un àudio (null si no arriba)
+  audWait(aid, ms) {   // waits for the final ack of an audio upload (null if it does not arrive)
     return new Promise(res => {
       const to = setTimeout(() => { this.pending.delete(aid); res(null); }, ms);
       this.pending.set(aid, j => { if (j.stage !== 'audio') return; clearTimeout(to); this.pending.delete(aid); res(j); });
     });
   }
-  async audSend(id, e, blob, onProg) {   // puja l'àudio per trossos (cmd) i espera que la Iaia el doni per rebut; reenviaments segurs (la Iaia ignora duplicats)
+  async audSend(id, e, blob, onProg) {   // uploads the audio in chunks (cmd) and waits for IAIA to acknowledge it; safe resends (IAIA ignores duplicates)
     if (!this.connected) throw new Error('offline');
     const buf = new Uint8Array(await blob.arrayBuffer()), sha = await sha256hex(buf), n = Math.max(1, Math.ceil(buf.length / AUD_CHUNK));
     const all = [...Array(n).keys()];
@@ -225,7 +225,7 @@ class Mqtt {
       const ackP = this.audWait(e.id, 25000);
       try { for (const i of todo) { await pub(i); onProg && onProg([i + 1, n]); } } catch (err) { this.pending.delete(e.id); throw err; }
       let a = await ackP;
-      if (!a) {   // sense ack: es pregunta què falta
+      if (!a) {   // no ack: ask what is missing
         const q = this.audWait(e.id, 8000);
         this.c.publish(`${this.p}/${id}/cmd`, JSON.stringify({ type: 'audio', op: 'status', id: e.id }), { qos: 1 });
         a = await q;
@@ -233,11 +233,11 @@ class Mqtt {
       if (a && a.ok) return a;
       if (a && a.error === 'incomplet' && Array.isArray(a.missing)) { todo = a.missing; continue; }
       if (!a || a.error === 'desconegut') { todo = all; continue; }
-      const er = new Error(a.msg || 'La Iaia no ha pogut rebre l’àudio.'); er.perm = a.error !== 'busy'; throw er;
+      const er = new Error(a.msg || 'La IAIA no ha pogut rebre l’àudio.'); er.perm = a.error !== 'busy'; throw er;
     }
-    throw new Error('La Iaia no ha confirmat la recepció.');
+    throw new Error('La IAIA no ha confirmat la recepció.');
   }
-  audGet(id, aid) {   // demana un àudio de l'historial (la Iaia el serveix per trossos pel topic ack) i el torna com a Blob verificat
+  audGet(id, aid) {   // requests an audio from the history (IAIA serves it in chunks on the ack topic) and returns it as a verified Blob
     if (!this.connected) return Promise.reject(new Error('Sense connexió amb el broker.'));
     return new Promise((res, rej) => {
       const rid = 'g' + uid() + uid(), got = new Map(); let n = 0, sha = '', mime = 'audio/mp4', tries = 0, to, done = false;
@@ -258,9 +258,9 @@ class Mqtt {
   }
   async pair(code) {
     if (!CODE_RE.test(code)) throw new Error('El codi no és vàlid. Té el format IAIA-XXXX-XXXX.');
-    return { id: code };   // v0.1: el código es el identificador. En producción: canjearlo en la nube por credenciales propias.
+    return { id: code };   // v0.1: the code is the identifier. In production: exchange it in the cloud for own credentials.
   }
-  ask(id, text, cb, mid0) {   // llamada: Iaia dice el texto, escucha una respuesta y la devuelve
+  ask(id, text, cb, mid0) {   // call: IAIA says the text, listens for an answer and returns it
     if (!this.connected) return Promise.reject(new Error('Sense connexió amb el broker.'));
     if (!isOnline(id)) return Promise.reject(new Error('El dispositiu està inactiu.'));
     const mid = mid0 || uid();
@@ -278,7 +278,7 @@ class Mqtt {
         { qos: 1 }, err => { if (err) { clearTimeout(to); this.pending.delete(mid); rej(err); } else cb('sent'); });
     });
   }
-  ping(id) {   // ping/pong: la Iaia contesta al instante, sin hablar. No exige que figure como activa.
+  ping(id) {   // ping/pong: IAIA answers instantly, without speaking. It does not require it to be shown as active.
     if (!this.connected) return Promise.reject(new Error('Sense connexió amb el broker.'));
     const mid = uid(), t0 = performance.now();
     return new Promise((res, rej) => {
@@ -330,7 +330,7 @@ async function scanBT() {
   } catch { return { name: d.name, code: '' }; }
 }
 
-/* ---------- vistas ---------- */
+/* ---------- views ---------- */
 const ICONS = {
   home: '<svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg>',
   plus: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>',
@@ -367,24 +367,24 @@ function vHome() {
       <span class="pill ${o ? 'on' : 'off'}"><i class="dot"></i>${o ? 'Actiu' : 'Inactiu'}</span></a>`;
   }).join('');
   const empty = `<div class="empty"><div class="big">🔌</div><h2 style="margin:6px 0">Encara no tens dispositius</h2>
-    <p>Endolla la Iaia i afegeix-la amb el codi de la seva etiqueta o per Bluetooth.</p>
-    <a class="btn" href="#nuevo">Afegeix la meva primera Iaia</a></div>`;
-  return `<header class="top"><div><h1>Iaia</h1><p class="sub">${S.devices.length ? `${on} de ${S.devices.length} actius` : 'Control remot'}</p></div>${connBadge()}</header>
+    <p>Endolla la IAIA i afegeix-la amb el codi de la seva etiqueta o per Bluetooth.</p>
+    <a class="btn" href="#nuevo">Afegeix la meva primera IAIA</a></div>`;
+  return `<header class="top"><div><h1>IAIA</h1><p class="sub">${S.devices.length ? `${on} de ${S.devices.length} actius` : 'Control remot'}</p></div>${connBadge()}</header>
     ${installBanner()}${S.devices.length ? cards : empty}`;
 }
 
 function stateLabel(st) {
-  return { sending: ['Enviant…', 'wait'], sent: ['Enviat', 'wait'], delivered: ['Rebut', 'wait'], said: ['✓ Dit', 'ok'], spoken: ['Dit', 'wait'], listening: ['👂 Escoltant…', 'wait'], replied: ['💬 Ha respost', 'ok'], incoming: ['💌 De la Iaia', 'ok'], alert: ['', ''], noreply: ['Sense resposta', 'fail'], failed: ['✗ Ha fallat', 'fail'], a_pending: ['Pendent d’enviar', 'wait'], a_sending: ['Enviant…', 'wait'], a_received: ['Rebut per la Iaia', 'wait'], a_played: ['✓ Reproduït', 'ok'], a_pendconf: ['Reproduït · pendent de confirmació', 'wait'], a_confirmed: ['✓ Confirmat: l’ha escoltat', 'ok'], a_sent: ['Enviat a la família', 'ok'], a_failed: ['✗ Ha fallat', 'fail'] }[st] || ['', ''];
+  return { sending: ['Enviant…', 'wait'], sent: ['Enviat', 'wait'], delivered: ['Rebut', 'wait'], said: ['✓ Dit', 'ok'], spoken: ['Dit', 'wait'], listening: ['👂 Escoltant…', 'wait'], replied: ['💬 Ha respost', 'ok'], incoming: ['💌 De la IAIA', 'ok'], alert: ['', ''], noreply: ['Sense resposta', 'fail'], failed: ['✗ Ha fallat', 'fail'], a_pending: ['Pendent d’enviar', 'wait'], a_sending: ['Enviant…', 'wait'], a_received: ['Rebut per la IAIA', 'wait'], a_played: ['✓ Reproduït', 'ok'], a_pendconf: ['Reproduït · pendent de confirmació', 'wait'], a_confirmed: ['✓ Confirmat: l’ha escoltat', 'ok'], a_sent: ['Enviat a la família', 'ok'], a_failed: ['✗ Ha fallat', 'fail'] }[st] || ['', ''];
 }
-const AVIS = { timer: ['⏰', 'Temporitzador'], reminder: ['📅', 'Recordatori'], system: ['⚠️', 'Alerta del sistema'] };   // avisos automàtics de la Iaia
-const HIST_TTL_MS = 7 * 86400000, HIST_MAX = 30;   // últimos 30 mensajes, caducidad de 7 días
+const AVIS = { timer: ['⏰', 'Temporitzador'], reminder: ['📅', 'Recordatori'], system: ['⚠️', 'Alerta del sistema'] };   // automatic notices from IAIA
+const HIST_TTL_MS = 7 * 86400000, HIST_MAX = 30;   // last 30 messages, 7-day expiry
 function histState(h) {
   if (h.kind === 'voluntary') return 'incoming';
   if (h.kind === 'alert') return 'alert';
   if (h.kind === 'call') return { replied: 'replied', noreply: 'noreply', failed: 'failed' }[h.state] || 'delivered';
   return { said: 'said', failed: 'failed' }[h.state] || 'delivered';
 }
-// Historial del grupo familiar de esta Iaia: el que publica la Pi + lo que este móvil tiene en curso (se unen por id)
+// Group history of this IAIA: what the Pi publishes + what this phone has in progress (joined by id)
 function timeline(id) {
   const now = Date.now(), by = new Map(), FINAL = ['replied', 'noreply', 'failed', 'said', 'incoming', 'alert'];
   (S.hist[id] || []).forEach(h => h.kind === 'audio' ? by.set(h.id, { mid: h.id, text: 'Missatge de veu', t: (h.t || 0) * 1000, state: audState(h), aud: { dir: h.dir === 'out' ? 'out' : 'in', dur: h.dur || 0, conf: h.conf || '', tp: h.tp || 0, tc: h.tc || 0 }, from: h.from || '', err: h.err || '', source: '', cat: '' }) : by.set(h.id, { mid: h.id, text: h.text, t: (h.t || 0) * 1000, state: histState(h), ask: h.kind === 'call', reply: h.reply, err: h.err, source: h.source || '', from: h.from || '', cat: h.category || '' }));
@@ -407,7 +407,7 @@ function logHtml(id) {
   if (f === 'pend') l = l.filter(m => m.aud && m.state === 'a_pendconf' || m.aud && m.aud.conf === 'pending' && m.state !== 'a_confirmed');
   if (f === 'conf') l = l.filter(m => m.state === 'a_confirmed');
   if (!l.length && f !== 'all') return '<p class="hint">No hi ha cap missatge en aquest filtre.</p>';
-  if (!l.length) return '<p class="hint">Encara no hi ha missatges de la família amb aquesta Iaia.</p>';
+  if (!l.length) return '<p class="hint">Encara no hi ha missatges de la família amb aquesta IAIA.</p>';
   return `<ul class="log">${l.map(m => { const [lab, cls] = stateLabel(m.state);
     const av = AVIS[m.cat];
     if (m.aud) return audItemHtml(m, id, lab, cls);
@@ -432,24 +432,24 @@ function vDev(d) {
     <div class="devgrid"><div class="col">
     <div class="panel hero"><div><div class="name" id="dname">${esc(d.name)}</div><div class="sub">${esc(d.id)}</div></div><div id="dst">${statusHtml(d)}</div></div>
     <div class="tiles" id="tiles">${tilesHtml(d.id)}</div>
-    <div class="panel"><div class="row"><div><div style="font-weight:600">Comprova la connexió</div><div class="hint" style="margin:2px 0 0">Envia un ping i espera el pong de la Iaia. No parla.</div></div>
+    <div class="panel"><div class="row"><div><div style="font-weight:600">Comprova la connexió</div><div class="hint" style="margin:2px 0 0">Envia un ping i espera el pong de la IAIA. No parla.</div></div>
       <button class="btn small ghost" id="ping" data-act="ping">📡 Ping</button></div>
       <div id="pingres">${pingHtml(d.id)}</div></div>
     <div class="panel"><label for="msg" style="margin-top:0">Missatge perquè ho digui en veu alta</label>
       <div class="msgbox"><textarea id="msg" maxlength="300">Hello World</textarea>
-        <button class="mic vm" id="vmic" data-act="vmtoggle" type="button" aria-label="Grava un missatge de veu per a la Iaia" title="Grava un missatge de veu per a la Iaia"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
+        <button class="mic vm" id="vmic" data-act="vmtoggle" type="button" aria-label="Grava un missatge de veu per a la IAIA" title="Grava un missatge de veu per a la IAIA"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
         <button class="mic" id="mic" data-act="vtoggle" type="button" aria-label="Dicta el missatge amb la veu" title="Dicta el missatge amb la veu"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div>
       <div class="vbar" id="vbar" hidden aria-live="polite"></div>
       <div class="vbar" id="vmbar" hidden aria-live="polite"></div>
-      <div class="row"><span class="hint" style="margin:0">Ho dirà amb la veu de la Iaia, tal com ho escriguis. Millor en català.</span><span class="count" id="cnt">11/300</span></div>
+      <div class="row"><span class="hint" style="margin:0">Ho dirà amb la veu de la IAIA, tal com ho escriguis. Millor en català.</span><span class="count" id="cnt">11/300</span></div>
       <div class="chips">${PRESETS.map(p => `<button class="chip" data-act="preset" data-t="${esc(p)}">${esc(p)}</button>`).join('')}</div>
       <button class="btn block" id="call" data-act="call" ${o ? '' : 'disabled'}>📞 Truca i espera resposta</button>
       <button class="btn block ghost" id="send" data-act="send" style="margin-top:8px" ${o ? '' : 'disabled'}>🔊 Només que ho digui</button>
-      <p class="hint" style="margin-top:8px">«Truca»: la Iaia diu el missatge, escolta la resposta de la persona i te l’envia.</p>
+      <p class="hint" style="margin-top:8px">«Truca»: la IAIA diu el missatge, escolta la resposta de la persona i te l’envia.</p>
       <p class="hint">${S.settings.name ? 'Enviaràs com a <b>' + esc(S.settings.name) + '</b>.' : 'Posa el teu nom a <a href="#ajustes">Configuració</a> perquè la teva família sàpiga qui escriu.'}</p>
       <p class="hint" id="sendhint">${o ? '' : 'Inactiva: no es pot enviar fins que torni a connectar-se.'}</p></div>
     </div><div class="col">
-    <h2 style="margin-top:0">Missatges recents</h2><div id="logfilt">${filtHtml(d.id)}</div><p class="hint" style="margin:0 0 6px">Tots els familiars amb aquesta Iaia veuen els mateixos missatges (últims 30, 7 dies).</p><div class="panel" id="log">${logHtml(d.id)}</div>
+    <h2 style="margin-top:0">Missatges recents</h2><div id="logfilt">${filtHtml(d.id)}</div><p class="hint" style="margin:0 0 6px">Tots els familiars amb aquesta IAIA veuen els mateixos missatges (últims 30, 7 dies).</p><div class="panel" id="log">${logHtml(d.id)}</div>
     <h2>Volum d’IAIA</h2><div class="panel" id="volpanel">${volHtml(d.id)}</div>
     <h2>Dispositiu</h2><div class="panel">
       <label for="rn" style="margin-top:0">Nom</label>
@@ -458,15 +458,15 @@ function vDev(d) {
     </div></div>`;
 }
 
-/* ---------- Volum general d'IAIA ---------- */
-// Un sol valor, guardat per la Raspberry. L'app mostra l'ÚLTIM valor que la Pi ha confirmat; un canvi demanat queda «Aplicant…» fins al ack.
+/* ---------- IAIA general volume ---------- */
+// A single value, stored by the Raspberry. The app shows the LAST value the Pi confirmed; a requested change stays "Aplicant…" until the ack.
 function volHtml(id) {
   const v = S.vol[id], vp = S.volp[id] || {}, o = isOnline(id), known = !!v;
   const shown = vp.drag && vp.target != null ? vp.target : known ? v.pct : 50;
-  const stale = known && !o ? `<p class="hint warn" style="margin:6px 0 0">La Iaia no està connectada: aquest valor (${v.pct} %) pot no estar actualitzat. Vist ${ago(v.ts)}.</p>` : '';
+  const stale = known && !o ? `<p class="hint warn" style="margin:6px 0 0">La IAIA no està connectada: aquest valor (${v.pct} %) pot no estar actualitzat. Vist ${ago(v.ts)}.</p>` : '';
   const pend = vp.busy || vp.target != null && known && vp.target !== v.pct ? `<span class="small sub"> · Aplicant ${vp.target} %…</span>` : '';
   const err = vp.err ? `<p class="hint warn" style="margin:6px 0 0">${esc(vp.err)}</p>` : '';
-  return `<div class="row"><div><div style="font-weight:600">Volum de les reproduccions de la Iaia</div><div class="hint" style="margin:2px 0 0">Veu, missatges, àudios, recordatoris i temporitzadors. No és el volum del teu mòbil.</div></div>
+  return `<div class="row"><div><div style="font-weight:600">Volum de les reproduccions de la IAIA</div><div class="hint" style="margin:2px 0 0">Veu, missatges, àudios, recordatoris i temporitzadors. No és el volum del teu mòbil.</div></div>
     <div class="vbig" aria-live="polite"><b id="volpct">${known || vp.drag ? shown + ' %' : '— %'}</b>${pend}</div></div>
     <div class="volrow"><button class="btn small ghost" type="button" data-act="volminus" aria-label="Baixa el volum" ${o ? '' : 'disabled'}>−</button>
       <input type="range" id="volr" min="0" max="100" step="5" value="${shown}" aria-label="Volum d’IAIA" ${o ? '' : 'disabled'}>
@@ -484,15 +484,15 @@ async function volApply(id, op) {
     const r = await S.tr.volSend(id, op);
     S.vol[id] = { pct: r.pct, rev: r.rev || 0, ts: Date.now() }; store.save('vol', S.vol);
     vp.busy = false;
-    if (!vp.drag && (op.op !== 'set' || vp.target === op.pct)) delete S.volp[id];     // si hi ha un valor més nou en curs, no es perd
+    if (!vp.drag && (op.op !== 'set' || vp.target === op.pct)) delete S.volp[id];     // if there is a newer value in progress, it is not lost
   } catch (e) {
-    vp.busy = false; vp.err = e.message === 'offline' ? 'La Iaia no està connectada.' : e.message === 'timeout' ? 'La Iaia no ha confirmat el canvi. Torna-ho a provar.' : e.message;
+    vp.busy = false; vp.err = e.message === 'offline' ? 'La IAIA no està connectada.' : e.message === 'timeout' ? 'La IAIA no ha confirmat el canvi. Torna-ho a provar.' : e.message;
     if (!vp.drag) vp.target = null;
   }
   const q2 = $('#volpanel'); if (q2 && !(S.volp[id] && S.volp[id].drag)) q2.innerHTML = volHtml(id);
 }
-function volDelta(id, d) { volApply(id, { op: 'delta', delta: d }); }   // relatiu al valor que té la Pi ara mateix: no xoca amb altres familiars
-function volSlide(id, val, final) {   // límit de freqüència: com a molt una ordre cada 400 ms, sense solapar-ne, i SEMPRE s'envia el valor final
+function volDelta(id, d) { volApply(id, { op: 'delta', delta: d }); }   // relative to the value the Pi has right now: does not clash with other family members
+function volSlide(id, val, final) {   // rate limit: at most one command every 400 ms, without overlapping, and the final value is ALWAYS sent
   const vp = S.volp[id] = S.volp[id] || {};
   vp.target = val; vp.drag = !final; vp.err = '';
   const t = $('#volpct'); if (t) t.textContent = val + ' %';
@@ -500,7 +500,7 @@ function volSlide(id, val, final) {   // límit de freqüència: com a molt una 
   const go = async () => {
     volTimers[id] = null;
     const cur = S.volp[id]; if (!cur || cur.target == null) return;
-    if (cur.busy) { volTimers[id] = setTimeout(go, 150); return; }       // una sola ordre en vol: l'última prevaleix
+    if (cur.busy) { volTimers[id] = setTimeout(go, 150); return; }       // a single command in flight: the last one prevails
     cur.last = Date.now();
     volApply(id, { op: 'set', pct: cur.target });
   };
@@ -510,7 +510,7 @@ function volSlide(id, val, final) {   // límit de freqüència: com a molt una 
 document.addEventListener('input', e => { if (e.target && e.target.id === 'volr') volSlide(hash().slice(2), +e.target.value, false); });
 document.addEventListener('change', e => { if (e.target && e.target.id === 'volr') volSlide(hash().slice(2), +e.target.value, true); });
 
-/* ---------- Estat del sistema i Recordatoris (apartats nous) ---------- */
+/* ---------- System status and Reminders (new sections) ---------- */
 const SVC_NAMES = { 'ovos-messagebus': 'Bus de missatges', 'ovos-skills': 'Habilitats (skills)', 'ovos-listener': 'Reconeixement de veu', 'ovos-audio': 'Síntesi de veu i àudio', 'ovos-phal': 'Maquinari (PHAL)' };
 const LV = { ok: ['✓', 'Correcte'], warn: ['⚠', 'Atenció'], err: ['✕', 'Error'] };
 const lvlOf = (v, warn, err) => v >= err ? 'err' : v >= warn ? 'warn' : 'ok';
@@ -530,13 +530,13 @@ const sysFresh = id => { const sy = S.sys[id]; return !!(sy && isOnline(id) && D
 const MAD = { timeZone: 'Europe/Madrid' };
 const madDay = d => d.toLocaleDateString('sv-SE', MAD);
 const dayName = (d, dp) => { const t = madDay(new Date()), m = madDay(new Date(Date.now() + 86400000)); const n = dp === t ? 'Avui' : dp === m ? 'Demà' : d.toLocaleDateString('ca', { weekday: 'long', day: 'numeric', month: 'long' }); return n.charAt(0).toUpperCase() + n.slice(1); };
-function dtCa(iso) {   // sempre a l'hora de Madrid, que és la de la Iaia
+function dtCa(iso) {   // always in Madrid time, which is IAIA's
   const d = new Date(iso); if (isNaN(d)) return '';
   return dayName(d, madDay(d)) + ' · ' + d.toLocaleTimeString('ca', Object.assign({ hour: '2-digit', minute: '2-digit' }, MAD));
 }
 const hhmmCa = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString('ca', Object.assign({ hour: '2-digit', minute: '2-digit' }, MAD)); };
-const dtLocalCa = ls => { const [dp, tp] = ls.split('T'); return dayName(new Date(dp + 'T12:00:00'), dp) + ' · ' + tp; };   // «YYYY-MM-DDTHH:MM», ja en hora de Madrid
-const nowMad = () => new Date().toLocaleString('sv-SE', MAD).replace(' ', 'T').slice(0, 16);   // «YYYY-MM-DDTHH:MM» ara a Madrid
+const dtLocalCa = ls => { const [dp, tp] = ls.split('T'); return dayName(new Date(dp + 'T12:00:00'), dp) + ' · ' + tp; };   // "YYYY-MM-DDTHH:MM", already in Madrid time
+const nowMad = () => new Date().toLocaleString('sv-SE', MAD).replace(' ', 'T').slice(0, 16);   // "YYYY-MM-DDTHH:MM" now in Madrid
 function tilesHtml(id) {
   const sy = S.sys[id], L = sysLevels(sy), w = L ? worst(Object.values(L)) : null, fresh = sysFresh(id);
   const sline = !sy ? 'Encara sense dades' : (typeof sy.temp === 'number' ? sy.temp.toFixed(0) + ' °C · ' : '') + (w === 'ok' ? 'tot correcte' : w === 'warn' ? 'cal vigilar-ho' : 'hi ha errors') + (fresh ? '' : ' · no actualitzat');
@@ -560,8 +560,8 @@ function vSys(d) {
   const head = `<header class="top"><div><h1>Estat del sistema</h1><p class="sub">${esc(d.name)} · ${esc(d.id)}</p></div><span class="pill ${o ? 'on' : 'off'}"><i class="dot"></i>${o ? 'Actiu' : 'Inactiu'}</span></header>`;
   const al = sysAlerts(d.id);
   const alerts = `<h2>Alertes i errors importants</h2><div class="panel">${al.length ? `<ul class="log">${al.map(a => `<li class="avis avis-system"><div><div class="t av">⚠️ Alerta del sistema</div><div>${esc(a.text.replace(/^Alerta del sistema:\s*/, '').replace(/^./, c => c.toUpperCase()))}</div><div class="t">${esc(dtCa(new Date(a.t).toISOString()))}</div></div></li>`).join('')}</ul>` : '<p class="hint" style="margin:0">Cap alerta tècnica recent.</p>'}</div>`;
-  if (!sy) return `${back}${head}<div class="empty"><div class="big">🩺</div><p>Encara no hi ha dades d’aquesta Iaia. Apareixeran quan estigui connectada.</p></div>${alerts}`;
-  const stale = fresh ? '' : `<div class="stale">⚠ ${o ? 'Dades antigues' : 'La Iaia està desconnectada'}: es mostren les últimes dades disponibles, <b>no actualitzades</b> (${esc(ago(sy.ts * 1000))}).</div>`;
+  if (!sy) return `${back}${head}<div class="empty"><div class="big">🩺</div><p>Encara no hi ha dades d’aquesta IAIA. Apareixeran quan estigui connectada.</p></div>${alerts}`;
+  const stale = fresh ? '' : `<div class="stale">⚠ ${o ? 'Dades antigues' : 'La IAIA està desconnectada'}: es mostren les últimes dades disponibles, <b>no actualitzades</b> (${esc(ago(sy.ts * 1000))}).</div>`;
   const m = [];
   if (typeof sy.temp === 'number') m.push(metricHtml('🌡️ Temperatura', sy.temp.toFixed(1).replace('.', ',') + ' °C', 'Avís a partir de 70 °C; error a 80 °C', L.temp, sy.temp));
   if (sy.ram) { const p = 100 * sy.ram.used / sy.ram.total; m.push(metricHtml('🧠 Memòria RAM', Math.round(p) + ' % en ús', `${fmtB(sy.ram.used)} usats · ${fmtB(sy.ram.total - sy.ram.used)} lliures de ${fmtB(sy.ram.total)}`, L.ram, p)); }
@@ -572,9 +572,9 @@ function vSys(d) {
     <p class="hint upd">Última actualització: <b>${esc(new Date(sy.ts * 1000).toLocaleString('ca', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</b> (${esc(ago(sy.ts * 1000))})${sy.up ? ' · encesa fa ' + esc(fmtUp(sy.up)) : ''}${fresh ? ' · s’actualitza sola cada 30 s' : ''}</p>
     <div class="twocol"><div>${svc}</div><div>${alerts}</div></div>`;
 }
-/* ---------- Recordatoris: gestió completa (crear, editar, activar/desactivar, cancel·lar) ----------
-   Les operacions es posen a una cua persistent del mòbil i s'envien a la Iaia (cmd {type:'rem'}). Un recordatori no
-   surt com a confirmat fins que la Iaia el desa i la llista confirmada torna per MQTT: mentrestant diu «Pendent de sincronització». */
+/* ---------- Reminders: full management (create, edit, enable/disable, cancel) ----------
+   Operations go into a persistent queue on the phone and are sent to IAIA (cmd {type:'rem'}). A reminder does not
+   show as confirmed until IAIA stores it and the confirmed list comes back over MQTT: meanwhile it says "Pendent de sincronització". */
 const REPS = [['once', 'Una sola vegada'], ['daily', 'Cada dia'], ['weekly', 'Cada setmana'], ['monthly', 'Cada mes'], ['yearly', 'Cada any'], ['custom', 'Personalitzat']];
 const DAYS = ['dl', 'dt', 'dc', 'dj', 'dv', 'ds', 'dg'];
 const REP_NOUN = { days: ['dia', 'dies'], weeks: ['setmana', 'setmanes'], months: ['mes', 'mesos'] };
@@ -596,10 +596,10 @@ async function remFlush(id) {
   try {
     while ((S.remq[id] || []).length && isOnline(id) && S.tr && S.tr.remSend) {
       const op = S.remq[id][0]; let j;
-      try { j = await S.tr.remSend(id, op); } catch { break; }       // sense connexió o sense resposta: es queda a la cua
-      if (!j.ok && j.error === 'no_disponible') break;               // la Iaia no pot desar-ho ara: es tornarà a provar
+      try { j = await S.tr.remSend(id, op); } catch { break; }       // no connection or no answer: it stays in the queue
+      if (!j.ok && j.error === 'no_disponible') break;               // IAIA cannot store it now: it will be retried
       S.remq[id].shift();
-      if (!j.ok) (S.remfail[id] = S.remfail[id] || []).push({ opid: op.id, text: op.label || '', msg: j.msg || 'La Iaia no ha pogut fer el canvi.', code: j.error });
+      if (!j.ok) (S.remfail[id] = S.remfail[id] || []).push({ opid: op.id, text: op.label || '', msg: j.msg || 'La IAIA no ha pogut fer el canvi.', code: j.error });
       saveRemq(); refresh();
     }
   } finally { remBusy[id] = false; }
@@ -607,11 +607,11 @@ async function remFlush(id) {
 const remFlushAll = () => S.devices.forEach(d => remFlush(d.id));
 setInterval(() => { remFlushAll(); audFlushAll(); }, 10000);
 const SONS = [['defecte', 'So per defecte'], ['campana', 'Campana'], ['suau', 'Suau'], ['digital', 'Digital'], ['melodia', 'Melodia'], ['alerta', 'Alerta']];
-const PRIOS = [['normal', 'Normal', 5, 20], ['important', 'Important', 3, 15], ['molt', 'Molt important', 1, 5], ['no', 'No important']];   // valor, text, avís cada (min), límit (min)
+const PRIOS = [['normal', 'Normal', 5, 20], ['important', 'Important', 3, 15], ['molt', 'Molt important', 1, 5], ['no', 'No important']];   // value, text, notice every (min), limit (min)
 const prioTxt = v => (PRIOS.find(p => p[0] === v) || PRIOS[0])[1];
-const prioHint = v => { const p = PRIOS.find(x => x[0] === v) || PRIOS[0]; if (p[0] === 'no') return 'La Iaia ho diu només el dia i l’hora programats, una sola vegada, i no ho repeteix ni avisa els familiars.'; return `Si no confirmes, la Iaia repeteix l’avís cada ${p[2]} ${p[2] === 1 ? 'minut' : 'minuts'} i, passats ${p[3]} minuts, avisa els familiars.`; };
+const prioHint = v => { const p = PRIOS.find(x => x[0] === v) || PRIOS[0]; if (p[0] === 'no') return 'La IAIA ho diu només el dia i l’hora programats, una sola vegada, i no ho repeteix ni avisa els familiars.'; return `Si no confirmes, la IAIA repeteix l’avís cada ${p[2]} ${p[2] === 1 ? 'minut' : 'minuts'} i, passats ${p[3]} minuts, avisa els familiars.`; };
 let soAudio = null;
-function soPlay(id) {   // vista prèvia al mòbil/ordinador; el so real el reprodueix la Iaia
+function soPlay(id) {   // preview on the phone/computer; the real sound is played by IAIA
   try { if (soAudio) soAudio.pause(); soAudio = new Audio('so/' + id + '.wav'); const p = soAudio.play(); if (p && p.catch) p.catch(() => toast('No s’ha pogut reproduir el so.')); } catch (e) { toast('No s’ha pogut reproduir el so.'); }
 }
 function formFrom(it) {
@@ -651,7 +651,7 @@ function remFormHtml(id) {
     <p class="hint" style="margin-top:6px">${esc(prioHint(f.prio))}</p>
     ${u.err ? `<p class="formerr" role="alert">${esc(u.err)}</p>` : ''}
     <div class="formbtns"><button type="button" class="btn" data-act="remsave">Desa el recordatori</button><button type="button" class="btn ghost" data-act="remformno">Cancel·la</button></div>
-    <p class="hint" style="margin-top:10px">Hora de Madrid. ${S.remui.offline ? '' : ''}Si la Iaia està desconnectada, es desarà al mòbil i s’enviarà quan torni a connectar-se.</p></form>`;
+    <p class="hint" style="margin-top:10px">Hora de Madrid. ${S.remui.offline ? '' : ''}Si la IAIA està desconnectada, es desarà al mòbil i s’enviarà quan torni a connectar-se.</p></form>`;
 }
 function remDlgHtml(id) {
   const g = S.remdlg, it = ((S.rem[id] || {}).items || []).find(i => i.id === g.rid); if (!it) return '';
@@ -677,7 +677,7 @@ function vRem(d) {
   const back = `<a class="back" href="#d-${esc(d.id)}">‹ ${esc(d.name)}</a>`;
   const head = `<header class="top"><div><h1>Recordatoris</h1><p class="sub">${esc(d.name)}</p></div><div class="topact"><span class="pill ${o ? 'on' : 'off'}"><i class="dot"></i>${o ? 'Actiu' : 'Inactiu'}</span><button class="plus" data-act="remnew" aria-label="Nou recordatori" title="Nou recordatori"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div></header>`;
   const failH = fails.length ? `<div class="stale">${fails.map(f => `<div class="failrow"><span>✕ ${f.text ? `<b>${esc(f.text)}</b>: ` : ''}${esc(f.msg)}</span><button class="chip" data-act="remdismiss" data-opid="${esc(f.opid)}" aria-label="Tanca l’avís">×</button></div>`).join('')}</div>` : '';
-  const offline = o ? '' : `<div class="stale">⚠ La Iaia està desconnectada${rm ? ` (última llista ${esc(ago(rm.upd * 1000))})` : ''}. Pots crear, editar o cancel·lar: els canvis es guarden al mòbil i s’envien quan torni a connectar-se.</div>`;
+  const offline = o ? '' : `<div class="stale">⚠ La IAIA està desconnectada${rm ? ` (última llista ${esc(ago(rm.upd * 1000))})` : ''}. Pots crear, editar o cancel·lar: els canvis es guarden al mòbil i s’envien quan torni a connectar-se.</div>`;
   const form = S.remui ? remFormHtml(d.id) : '';
   const dlg = S.remdlg ? remDlgHtml(d.id) : '';
   const items = rm ? rm.items : [];
@@ -694,42 +694,42 @@ function vRem(d) {
   return `${back}${head}${failH}${offline}${form}
     <div class="twocol"><div><h2>Pendents <span class="cnt">${total}</span></h2><div class="panel">${total ? `<ul class="log">${addLi}${pend.map(i => remItemHtml(i, d.id, q)).join('')}</ul>` : none}</div></div>
     <div><h2>Realitzats <span class="cnt">${done.length}</span></h2><div class="panel">${done.length ? `<ul class="log">${done.map(doneLi).join('')}</ul>` : '<p class="hint" style="margin:0">Encara no se n’ha executat cap.</p>'}</div></div></div>
-    <p class="hint">Llista real guardada a la Raspberry; la veuen i la poden gestionar tots els familiars. També pots dir-li a la Iaia: «Recorda’m demà a les deu…».</p>${dlg}`;
+    <p class="hint">Llista real guardada a la Raspberry; la veuen i la poden gestionar tots els familiars. També pots dir-li a la IAIA: «Recorda’m demà a les deu…».</p>${dlg}`;
 }
 
 function vAdd() {
   const a = S.add;
   const bar = `<div class="steps">${[1, 2, 3].map(i => `<i class="${i <= a.step ? 'on' : ''}"></i>`).join('')}</div>`;
-  const head = `<header class="top"><div><h1>Afegeix una Iaia</h1><p class="sub">Pas ${a.step} de 3</p></div>${connBadge()}</header>${bar}`;
+  const head = `<header class="top"><div><h1>Afegeix una IAIA</h1><p class="sub">Pas ${a.step} de 3</p></div>${connBadge()}</header>${bar}`;
   const err = a.err ? `<div class="note err">${esc(a.err)}</div>` : '';
   if (a.step === 1) {
     const bt = btSupported() ? 'Disponible en aquest navegador.' : (S.settings.mode === 'demo' ? 'Aquí es simula. A l’iPhone no existeix el Bluetooth web.' : 'No disponible en aquest navegador (iPhone/Safari no ho permet).');
-    return head + `<p class="sub" style="margin-bottom:14px">Endolla la Iaia al corrent i espera que digui que està a punt.</p>
+    return head + `<p class="sub" style="margin-bottom:14px">Endolla la IAIA al corrent i espera que digui que està a punt.</p>
       <button class="opt" data-act="method" data-m="code"><span class="ico">🏷️</span><div><b>Amb el codi de l’etiqueta</b><span>Funciona a iPhone i Android. Escriu el número de sèrie IAIA-XXXX-XXXX.</span></div></button>
       <button class="opt" data-act="method" data-m="bt"><span class="ico">📡</span><div><b>Amb Bluetooth</b><span>${bt}</span></div></button>`;
   }
   if (a.step === 2 && a.method === 'code') {
     return head + `<div class="panel"><label for="code" style="margin-top:0">Número de sèrie</label>
       <input type="text" id="code" class="code" value="${esc(a.code)}" placeholder="IAIA-XXXX-XXXX" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false">
-      <p class="hint">És a l’etiqueta de la base de la Iaia.</p>${err}
+      <p class="hint">És a l’etiqueta de la base de la IAIA.</p>${err}
       ${S.settings.mode === 'demo' ? '<button class="chip" data-act="democode">Fes servir el codi de prova</button>' : ''}</div>
       <button class="btn block" id="pairbtn" data-act="pair" ${CODE_RE.test(a.code) && !a.busy ? '' : 'disabled'}>${a.busy ? 'Comprovant…' : 'Continua'}</button>
       <p style="text-align:center;margin-top:12px"><button class="chip" data-act="back1">‹ Canvia el mètode</button></p>`;
   }
   if (a.step === 2 && a.method === 'bt') {
-    return head + `<div class="panel" style="text-align:center">${a.busy ? '<div class="radar">📡</div><b>Cercant la Iaia a prop…</b><p class="hint">Acosta el mòbil a la Iaia.</p>' : '<div class="radar" style="animation:none">📡</div><p class="hint">Cerca dispositius «IAIA-…» per Bluetooth.</p>'}${err}</div>
+    return head + `<div class="panel" style="text-align:center">${a.busy ? '<div class="radar">📡</div><b>Cercant la IAIA a prop…</b><p class="hint">Acosta el mòbil a la IAIA.</p>' : '<div class="radar" style="animation:none">📡</div><p class="hint">Cerca dispositius «IAIA-…» per Bluetooth.</p>'}${err}</div>
       <button class="btn block" data-act="scan" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Cercant…' : 'Cerca per Bluetooth'}</button>
       <p style="text-align:center;margin-top:12px"><button class="chip" data-act="back1">‹ Canvia el mètode</button></p>`;
   }
   return head + `<div class="note ok">✓ Dispositiu trobat: <b>${esc(a.code)}</b></div>
     <div class="panel"><label for="nm" style="margin-top:0">Com la anomenem?</label>
-    <input type="text" id="nm" value="${esc(a.name)}" maxlength="30" placeholder="Iaia de l’àvia"></div>
+    <input type="text" id="nm" value="${esc(a.name)}" maxlength="30" placeholder="IAIA de l’àvia"></div>
     <button class="btn block" data-act="save">Afegeix a la meva llista</button>`;
 }
 
 function vSet() {
   const s = S.settings, demo = s.mode === 'demo';
-  const sim = demo ? `<h2>Simulador</h2><div class="panel"><p class="hint" style="margin:0 0 6px">Apaga una Iaia simulada per veure l’estat «Inactiu».</p>
+  const sim = demo ? `<h2>Simulador</h2><div class="panel"><p class="hint" style="margin:0 0 6px">Apaga una IAIA simulada per veure l’estat «Inactiu».</p>
     ${S.devices.length ? S.devices.map(d => `<div class="sw"><span>${esc(d.name)}</span><input type="checkbox" class="tog" data-act="power" data-id="${esc(d.id)}" ${S.tr.isOn(d.id) ? 'checked' : ''}></div>`).join('') : '<p class="hint">Afegeix primer un dispositiu.</p>'}
     <div class="sw"><span>Veu al mòbil en enviar</span><input type="checkbox" class="tog" data-act="sound" ${s.sound ? 'checked' : ''}></div></div>` : '';
   const real = demo ? '' : `<div class="panel"><label for="url" style="margin-top:0">Broker MQTT (WebSocket segur)</label>
@@ -768,7 +768,7 @@ function render(keep) {
   if (h.startsWith('d-') && dev(h.slice(2))) audWarm(h.slice(2)).then(audPaint);
   if (!keep) window.scrollTo(0, 0);
 }
-function refresh() {   // actualizaciones en vivo sin tocar lo que el usuario está escribiendo
+function refresh() {   // live updates without touching what the user is typing
   const h = hash();
   if (h === 'nuevo') { const b = $('.top .badge'); if (b) b.outerHTML = connBadge(); return; }
   if (h === 'ajustes') { const b = $('.top .badge'); if (b) b.outerHTML = connBadge(); return; }
@@ -785,12 +785,12 @@ function refresh() {   // actualizaciones en vivo sin tocar lo que el usuario es
     const hint = $('#sendhint'); if (hint) hint.textContent = o ? '' : 'Inactiva: no es pot enviar fins que torni a connectar-se.';
     return;
   }
-  if (h.startsWith('r-') && (S.remui || S.remdlg)) return;   // no es repinta el formulari mentre s'està escrivint
+  if (h.startsWith('r-') && (S.remui || S.remdlg)) return;   // the form is not repainted while the user is typing
   render(true);
 }
-setInterval(() => { if (/^[sr]-/.test(hash())) refresh(); }, 15000);   // «fa X min» al dia
+setInterval(() => { if (/^[sr]-/.test(hash())) refresh(); }, 15000);   // "X min ago" during the day
 
-/* ---------- dictat per veu (Web Speech API, només al navegador; el text no s'envia fins que l'usuari ho decideix) ---------- */
+/* ---------- voice dictation (Web Speech API, browser only; the text is not sent until the user decides) ---------- */
 const voice = { st: 'idle', rec: null, base: '', last: '', fin: '', interim: '', err: '', msg: '', timer: null, trace: [], sid: 0, shared: null, endAt: 0, startT: null };
 const speechCtor = () => window.SpeechRecognition || window.webkitSpeechRecognition;
 const VOICE_ERR = {
@@ -822,14 +822,14 @@ function voiceUI() {
   bar.className = cls; bar.hidden = !h; bar.innerHTML = h;
 }
 function voiceSet(st, msg) { voice.st = st; voice.msg = msg || ''; voiceUI(); }
-function voiceAbort() {   // cancel·la sense tocar el text (canvi de vista, app en segon pla…)
+function voiceAbort() {   // cancels without touching the text (view change, app in background...)
   clearTimeout(voice.timer); clearTimeout(voice.startT);
-  voice.sid++;                                   // els esdeveniments tardans de la sessió anterior s'ignoren
+  voice.sid++;                                   // late events from the previous session are ignored
   const r = voice.rec; voice.rec = null;
   if (r) { try { r.abort(); } catch (_) { } voice.endAt = Date.now(); }
   voice.st = 'idle'; voice.msg = ''; voice.interim = '';
 }
-function joinCum(parts) {   // Chrome Android repeteix el text acumulat en cada resultat: no s'afegeix el que ja hi és
+function joinCum(parts) {   // Chrome Android repeats the accumulated text in every result: what is already there is not added
   let cur = '';
   for (let p of parts) {
     p = (p || '').replace(/\s+/g, ' ').trim(); if (!p) continue;
@@ -839,15 +839,15 @@ function joinCum(parts) {   // Chrome Android repeteix el text acumulat en cada 
   }
   return cur;
 }
-function voiceListen() {   // engega una sessió d'escolta; si el navegador la talla abans d'hora, se'n pot engegar una altra
+function voiceListen() {   // starts a listening session; if the browser cuts it early, another can be started
   const C = speechCtor(); let r;
-  // iPhone (WebKit): amb un reconeixedor nou a cada pulsació, el segon dictat sovint no rep àudio perquè Safari encara té
-  // el micròfon del primer. Per això a iOS es reutilitza SEMPRE el mateix objecte i s'espera una mica entre sessions.
+  // iPhone (WebKit): with a new recognizer on every tap, the second dictation often gets no audio because Safari still holds
+  // the microphone of the first one. So on iOS the SAME object is always reused and there is a short wait between sessions.
   if (isIOS && voice.shared) r = voice.shared;
   else { try { r = new C(); } catch (_) { return false; } if (isIOS) voice.shared = r; }
   const sid = ++voice.sid;
   r.lang = 'ca-ES'; r.interimResults = true; r.maxAlternatives = 1;
-  r.continuous = !isIOS;   // sense tallar-se a la primera pausa (a iPhone és poc fiable, allà es manté curt)
+  r.continuous = !isIOS;   // without cutting at the first pause (unreliable on iPhone, kept short there)
   voice.fin = ''; voice.interim = ''; voice.err = '';
   r.onresult = e => {
     if (sid !== voice.sid) return;
@@ -867,7 +867,7 @@ function voiceListen() {   // engega una sessió d'escolta; si el navegador la t
   const go = n => {
     if (sid !== voice.sid) return;
     try { r.start(); }
-    catch (_) {   // iOS: «already started» si la sessió anterior encara no s'ha tancat del tot
+    catch (_) {   // iOS: "already started" if the previous session has not fully closed yet
       if (isIOS && n < 3) { try { r.abort(); } catch (_) { } voice.startT = setTimeout(() => go(n + 1), 400); } else fail();
     }
   };
@@ -884,7 +884,7 @@ function voiceStart() {
   if (voice.st === 'rec' || voice.st === 'proc') return;
   const ta = $('#msg'); if (!ta) return;
   if (!speechCtor()) return voiceSet('err', VOICE_ERR.unsupported);
-  voice.base = ta.value === voice.last ? '' : ta.value;   // si el text dictat no s'ha tocat, es reemplaça; si no, s'afegeix al final
+  voice.base = ta.value === voice.last ? '' : ta.value;   // if the dictated text was not touched, it is replaced; otherwise it is appended
   voice.acc = ''; voice.tries = 0; voice.trace = [];
   voiceSet('rec');
   if (!voiceListen()) voiceSet('err', 'No s’ha pogut iniciar el micròfon.');
@@ -893,12 +893,12 @@ function voiceEnd(sid) {
   if (sid !== voice.sid || !voice.rec) return;
   clearTimeout(voice.timer); voice.rec = null; voice.endAt = Date.now();
   const txt = joinCum([voice.acc, voice.fin, voice.interim]);
-  // el navegador ha tallat sense que l'usuari parés: si no hi ha res, es reintenta (màx. 2 cops) abans de donar error
+  // the browser cut off without the user stopping: if there is nothing, retry (max. 2 times) before giving an error
   const retryable = !voice.err || voice.err === 'no-speech' || (isIOS && voice.err === 'aborted');
   if (voice.st === 'rec' && !txt && voice.tries < 2 && retryable) {
     voice.tries++; if (voiceListen()) return;
   }
-  // el navegador ha tallat per una pausa però ja hi ha text: es continua escoltant fins que l'usuari premi «Atura»
+  // the browser cut off because of a pause but there is already text: keep listening until the user presses "Atura"
   if (voice.st === 'rec' && txt && !voice.err && voice.tries < 6) {
     voice.tries++; voice.acc = txt; if (voiceListen()) return;
   }
@@ -921,7 +921,7 @@ function voiceStop() {
   }, 8000);
 }
 
-/* ---------- acciones ---------- */
+/* ---------- actions ---------- */
 function addLog(id, e) { (S.logs[id] = S.logs[id] || []).unshift(e); S.logs[id] = S.logs[id].slice(0, 30); saveLogs(); }
 async function doSend(id, ask) {
   const ta = $('#msg'), text = ta.value.trim();
@@ -935,7 +935,7 @@ async function doSend(id, ask) {
       else { e.state = 'noreply'; toast('La persona no ha respost.'); }
     } else {
       await S.tr.send(id, text, st => { e.state = st; saveLogs(); refresh(); }, e.mid);
-      e.state = 'said'; toast('La Iaia ha parlat ✓');
+      e.state = 'said'; toast('La IAIA ha parlat ✓');
     }
   } catch (err) { e.state = 'failed'; e.err = err.message; toast(err.message); }
   saveLogs(); btns.forEach(b => { delete b.dataset.busy; }); refresh();
@@ -969,7 +969,7 @@ const actions = {
     if (u.err) return render(true);
     const op = { op: u.mode === 'edit' ? 'edit' : 'add', rid: u.mode === 'edit' ? u.rid : uid() + uid(), reason: f.reason.trim(), when_local: f.date + 'T' + f.time, rep: repFrom(f), snd: f.snd, prio: f.prio };
     if (u.mode === 'edit') op.rev = u.rev;
-    S.remui = null; remEnqueue(id, op, f.reason.trim() || 'Recordatori'); toast(isOnline(id) ? 'Enviant a la Iaia…' : 'Desat al mòbil: s’enviarà quan la Iaia estigui connectada.');
+    S.remui = null; remEnqueue(id, op, f.reason.trim() || 'Recordatori'); toast(isOnline(id) ? 'Enviant a la IAIA…' : 'Desat al mòbil: s’enviarà quan la IAIA estigui connectada.');
   },
   remtoggle(el) { const id = hash().slice(2); const it = ((S.rem[id] || {}).items || []).find(i => i.id === el.dataset.rid); remEnqueue(id, { op: 'toggle', rid: el.dataset.rid, enabled: el.checked, rev: it && it.rev }, it && it.reason); },
   remcancel(el) { S.remdlg = { rid: el.dataset.rid }; render(true); },
@@ -1025,9 +1025,9 @@ const actions = {
     } catch (e) { S.add.busy = false; S.add.err = e.name === 'NotFoundError' ? 'No s’ha seleccionat cap dispositiu.' : e.message; render(); }
   },
   save() {
-    const name = ($('#nm').value || '').trim() || 'Iaia', id = S.add.code;
+    const name = ($('#nm').value || '').trim() || 'IAIA', id = S.add.code;
     S.devices.push({ id, name }); saveDevices(); S.tr.watch(id);
-    S.add = { step: 1, method: null, code: '', name: 'Iaia', busy: false, err: '', found: '' };
+    S.add = { step: 1, method: null, code: '', name: 'IAIA', busy: false, err: '', found: '' };
     location.hash = 'd-' + id; toast('Dispositiu afegit ✓');
   },
   scheme(el) { theme.scheme = el.dataset.v; store.save('theme', theme); applyTheme(); render(true); },
@@ -1037,7 +1037,7 @@ const actions = {
     Object.assign(S.settings, { url: $('#url').value.trim(), user: $('#usr').value.trim(), pass: $('#pw').value, prefix: $('#pfx').value.trim() || 'iaia' });
     store.save('settings', S.settings); useTransport(); toast('Connectant…');
   },
-  power(el) { S.tr.setPower(el.dataset.id, el.checked); toast(el.checked ? 'Iaia encesa' : 'Iaia apagada'); },
+  power(el) { S.tr.setPower(el.dataset.id, el.checked); toast(el.checked ? 'IAIA encesa' : 'IAIA apagada'); },
   savename() { S.settings.name = ($('#myname').value || '').replace(/\s+/g, ' ').trim().slice(0, 30); store.save('settings', S.settings); toast(S.settings.name ? 'Nom desat: ' + S.settings.name : 'Nom esborrat'); },
   sound(el) { S.settings.sound = el.checked; store.save('settings', S.settings); },
   reset(el) {
@@ -1046,11 +1046,11 @@ const actions = {
     location.hash = 'inicio'; location.reload();
   }
 };
-app.addEventListener('input', e => {   // formulari de recordatoris: el que s'escriu es guarda a l'estat (sense repintar)
+app.addEventListener('input', e => {   // reminders form: what is typed is saved in the state (without repainting)
   const el = e.target.closest('[data-rf]'); if (!el || !S.remui) return; const k = el.dataset.rf;
   S.remui.f[k] = k === 'interval' ? parseInt(el.value, 10) || 0 : el.value;
 });
-app.addEventListener('change', e => {   // els camps que canvien quins altres es veuen sí que repinten
+app.addEventListener('change', e => {   // fields that change which others are visible do repaint
   const el = e.target.closest('[data-rf]'); if (!el || !S.remui) return; const k = el.dataset.rf;
   if (k === 'freq' || k === 'unit' || k === 'prio') { S.remui.f[k] = el.value; render(true); }
 });
@@ -1072,7 +1072,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 
-/* ---------- missatges de veu: gravació, cua d'enviament, descàrrega i reproductor ---------- */
+/* ---------- voice messages: recording, send queue, download and player ---------- */
 const AUD_MAX_S = 60, AUD_MIN_S = 1, AUD_CHUNK = 36000;
 function b64(u8) { let t = ''; for (let i = 0; i < u8.length; i += 0x8000) t += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(t); }
 function unb64(t) { const b = atob(t), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
@@ -1081,7 +1081,7 @@ async function sha256hex(u8) {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', u8))].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 const fmtDur = s => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
-const audMem = new Map();   // només si IndexedDB no funciona (mode privat…)
+const audMem = new Map();   // only if IndexedDB does not work (private mode...)
 const idb = (() => {
   let p; const open = () => p || (p = new Promise((ok, ko) => { const r = indexedDB.open('iaia-audio', 1); r.onupgradeneeded = () => { r.result.createObjectStore('out'); r.result.createObjectStore('cache'); }; r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error); }));
   const tx = async (st, mode, fn) => { const db = await open(); return new Promise((ok, ko) => { const t = db.transaction(st, mode); const q = fn(t.objectStore(st)); t.oncomplete = () => ok(q && q.result); t.onerror = t.onabort = () => ko(t.error); }); };
@@ -1096,15 +1096,15 @@ const saveAudq = () => store.save('audq', S.audq);
 function audState(h) {
   if (h.dir === 'out') return 'a_sent';
   if (h.state === 'failed') return 'a_failed';
-  if (h.conf === 'confirmed') return 'a_confirmed';                               // la persona gran ha dit que l'ha escoltat (no vol dir que ho hagi entès ni fet)
-  if (h.state === 'played') return h.conf === 'pending' ? 'a_pendconf' : 'a_played';   // els d'abans de la confirmació no es marquen com a pendents ni confirmats
+  if (h.conf === 'confirmed') return 'a_confirmed';                               // the elderly person said they listened to it (it does not mean they understood or did it)
+  if (h.state === 'played') return h.conf === 'pending' ? 'a_pendconf' : 'a_played';   // those from before the confirmation are not marked as pending nor confirmed
   return 'a_received';
 }
 function setLogState(id, mid, st, err) { const l = (S.logs[id] || []).find(x => x.mid === mid); if (l) { l.state = st; l.err = err || ''; saveLogs(); } }
 
-// --- reproductor ---
+// --- player ---
 const AP = { aid: null, el: null, urls: {}, loading: {}, dl: {}, playing() { return !!(this.el && !this.el.paused); } };
-const apHint = {};   // aid -> durada coneguda (els webm gravats no porten durada)
+const apHint = {};   // aid -> known duration (recorded webm files carry no duration)
 function vpHtml(aid, dur) {
   const on = AP.aid === aid && AP.el, cur = on ? AP.el.currentTime : 0, d = dur || (on && isFinite(AP.el.duration) ? AP.el.duration : 0);
   const pct = d ? Math.min(100, cur / d * 100) : 0, playing = on && !AP.el.paused;
@@ -1122,7 +1122,7 @@ function audPaint() {
   });
 }
 function audStopAll() { if (AP.el) { try { AP.el.pause(); } catch { } } AP.aid = null; AP.el = null; }
-function audPlayUrl(aid, url) {   // síncron: dins del gest de l'usuari (iPhone ho exigeix)
+function audPlayUrl(aid, url) {   // synchronous: inside the user gesture (iPhone requires it)
   if (AP.el && AP.aid !== aid) { try { AP.el.pause(); } catch { } }
   let el = AP.aid === aid && AP.el;
   if (!el) {
@@ -1150,36 +1150,36 @@ async function audToggle(devId, aid) {
   finally { delete AP.loading[aid]; delete AP.dl[aid]; }
   if (AP.urls[aid]) audPlayUrl(aid, AP.urls[aid]); else audPaint();
 }
-async function audWarm(devId) {   // deixa a punt els àudios que ja són al mòbil, perquè el primer toc pugui reproduir sense esperar
+async function audWarm(devId) {   // gets ready the audios already on the phone, so the first tap can play without waiting
   for (const m of timeline(devId)) if (m.aud && !AP.urls[m.mid]) { try { const b = await audBlob.get('cache', m.mid); if (b && !AP.urls[m.mid]) AP.urls[m.mid] = URL.createObjectURL(b); } catch { } }
 }
-async function audGC() {   // esborra de la memòria cau els àudios que ja no són a l'historial ni a la cua
+async function audGC() {   // deletes from the cache the audios that are no longer in the history or the queue
   try {
     const keep = new Set(); Object.values(S.hist).forEach(l => l.forEach(i => keep.add(i.id))); Object.values(S.logs).forEach(l => l.forEach(i => keep.add(i.mid))); Object.values(S.audq).forEach(l => l.forEach(i => keep.add(i.id)));
     if (!Object.keys(S.hist).length) return;
     for (const k of await idb.keys('cache')) if (!keep.has(k)) { await idb.del('cache', k); if (AP.urls[k] && AP.aid !== k) { URL.revokeObjectURL(AP.urls[k]); delete AP.urls[k]; } }
   } catch { }
 }
-app.addEventListener('click', e => {   // clic a la barra de progrés = salta a aquell punt
+app.addEventListener('click', e => {   // click on the progress bar = jump to that point
   const bar = e.target.closest('.vp-bar'); if (!bar) return; const v = bar.closest('.vp'), aid = v.dataset.vp;
   if (AP.aid !== aid || !AP.el) return;
   const d = +v.dataset.dur || (isFinite(AP.el.duration) ? AP.el.duration : 0), r = bar.getBoundingClientRect(); if (!d) return;
   AP.el.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * d; audPaint();
 });
 
-// --- element de l'historial ---
+// --- history item ---
 function audItemHtml(m, id, lab, cls) {
   const me = (S.settings.name || '').trim(), n = (m.from || '').trim();
-  const dir = m.aud.dir === 'out' ? 'De la Iaia a la família' : (n ? (n === me ? 'Tu' : esc(n)) : 'Un familiar') + ' → Iaia';
+  const dir = m.aud.dir === 'out' ? 'De la IAIA a la família' : (n ? (n === me ? 'Tu' : esc(n)) : 'Un familiar') + ' → IAIA';
   const q = (S.audq[id] || []).find(x => x.id === m.mid);
   const prog = q && q.st === 'sending' && q.prog ? ` · ${q.prog[0]}/${q.prog[1]}` : '';
   const acts = q && q.st === 'failed' ? `<div class="vact"><button class="btn small ghost" type="button" data-act="audretry" data-aid="${esc(m.mid)}">Torna-ho a provar</button><button class="btn small ghost" type="button" data-act="audiscard" data-aid="${esc(m.mid)}">Descarta</button></div>`
     : q ? `<div class="vact"><button class="btn small ghost" type="button" data-act="audiscard" data-aid="${esc(m.mid)}">Cancel·la l’enviament</button></div>` : '';
-  const pend = q && q.st === 'pending' && !isOnline(id) ? ' · La Iaia no està connectada: s’enviarà quan torni.' : '';
+  const pend = q && q.st === 'pending' && !isOnline(id) ? ' · La IAIA no està connectada: s’enviarà quan torni.' : '';
   return `<li class="aud"><div class="vcell"><div>🎤 Missatge de veu</div><div class="t">${dir}</div>${vpHtml(m.mid, m.aud.dur)}<div class="t">${hhmm(m.t)}${prog}${pend}${m.err ? ' · ' + esc(m.err) : ''}</div>${m.aud.tp ? `<div class="t">Reproduït a les ${hhmm(m.aud.tp * 1000)}${m.aud.tc ? ' · Confirmat a les ' + hhmm(m.aud.tc * 1000) : ''}</div>` : ''}${acts}</div><span class="st ${cls}">${lab}</span></li>`;
 }
 
-// --- cua d'enviament persistent ---
+// --- persistent send queue ---
 const audBusy = {};
 async function audEnqueue(devId, blob, mime, dur) {
   const id = store.load('audprefix', 'a') + Date.now().toString(36) + uid(), from = S.settings.name || '';
@@ -1210,14 +1210,14 @@ async function audFlush(devId) {
         saveAudq(); refresh();
       } catch (err) {
         if (err.perm) { audFail(devId, e, err.message); refresh(); continue; }
-        e.st = 'pending'; setLogState(devId, e.id, 'a_pending'); saveAudq(); refresh(); break;   // sense connexió: es queda a la cua
+        e.st = 'pending'; setLogState(devId, e.id, 'a_pending'); saveAudq(); refresh(); break;   // no connection: it stays in the queue
       }
     }
   } finally { audBusy[devId] = false; }
 }
 const audFlushAll = () => S.devices.forEach(d => audFlush(d.id));
 
-// --- gravació ---
+// --- recording ---
 const vm = { st: 'idle', msg: '', sid: 0, stream: null, rec: null, chunks: [], t0: 0, tick: null, blob: null, mime: '', dur: 0 };
 function vmMime() {
   const safari = isIOS || (/safari/i.test(navigator.userAgent) && !/chrome|chromium|android|edg/i.test(navigator.userAgent));
@@ -1240,9 +1240,9 @@ function vmSet(st, msg) { vm.st = st; vm.msg = msg || ''; vmUI(); }
 function vmUI() {
   const bar = $('#vmbar'), b = $('#vmic'); if (!bar || !b) return;
   const id = hash().slice(2), rec = vm.st === 'rec';
-  b.classList.toggle('rec', rec); b.setAttribute('aria-label', rec ? 'Atura la gravació del missatge de veu' : 'Grava un missatge de veu per a la Iaia');
+  b.classList.toggle('rec', rec); b.setAttribute('aria-label', rec ? 'Atura la gravació del missatge de veu' : 'Grava un missatge de veu per a la IAIA');
   bar.hidden = vm.st === 'idle'; bar.classList.toggle('err', vm.st === 'err');
-  const off = isOnline(id) ? '' : '<div class="vint">La Iaia no està connectada: es desarà al mòbil i s’enviarà quan torni.</div>';
+  const off = isOnline(id) ? '' : '<div class="vint">La IAIA no està connectada: es desarà al mòbil i s’enviarà quan torni.</div>';
   let h = '';
   if (vm.st === 'ask') h = `<div class="vtxt"><b>Esperant el permís del micròfon…</b></div><div class="vact"><button class="btn small ghost" type="button" data-act="vmcancel">Cancel·la</button></div>`;
   else if (rec) h = `<div class="vtxt"><span class="rd"></span><b>Gravant…</b> <span id="vmt">${fmtDur((Date.now() - vm.t0) / 1000)}</span> / ${fmtDur(AUD_MAX_S)}</div><div class="vact"><button class="btn small" type="button" data-act="vmtoggle">⏹ Atura</button><button class="btn small ghost" type="button" data-act="vmcancel">Cancel·la</button></div>`;
@@ -1252,7 +1252,7 @@ function vmUI() {
 }
 async function vmStart() {
   if (vm.st === 'ask') return;
-  if (voice.st === 'rec' || voice.st === 'proc') { voiceAbort(); voiceUI(); }   // el dictat i el missatge de veu no fan servir el micròfon alhora
+  if (voice.st === 'rec' || voice.st === 'proc') { voiceAbort(); voiceUI(); }   // dictation and the voice message do not use the microphone at the same time
   audStopAll(); vmReset(); const sid = vm.sid;
   if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return vmSet('err', 'Aquest navegador no permet gravar àudio aquí (cal una connexió segura HTTPS).');
   if (!window.MediaRecorder) return vmSet('err', 'Aquest navegador no permet gravar àudio. Actualitza’l o prova’n un altre.');
@@ -1263,7 +1263,7 @@ async function vmStart() {
     if (sid !== vm.sid) return;
     return vmSet('err', e && e.name === 'NotFoundError' ? 'No es troba cap micròfon en aquest dispositiu.' : e && e.name === 'NotReadableError' ? 'El micròfon està en ús per una altra aplicació.' : 'El navegador no té permís per al micròfon. Activa’l als ajustos del navegador i torna-ho a provar.');
   }
-  if (sid !== vm.sid) { stream.getTracks().forEach(t => t.stop()); return; }   // s'ha cancel·lat mentre es demanava el permís
+  if (sid !== vm.sid) { stream.getTracks().forEach(t => t.stop()); return; }   // cancelled while the permission was being requested
   const mime = vmMime(); let rec;
   try { rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 }); }
   catch { stream.getTracks().forEach(t => t.stop()); return vmSet('err', 'Aquest navegador no permet gravar àudio.'); }
@@ -1281,7 +1281,7 @@ async function vmStart() {
   vm.t0 = Date.now(); rec.start(1000); vm.st = 'rec'; vmUI();
   vm.tick = setInterval(() => {
     const el = (Date.now() - vm.t0) / 1000, t = $('#vmt'); if (t) t.textContent = fmtDur(el);
-    if (el >= AUD_MAX_S) vmStop();   // límit de 60 s
+    if (el >= AUD_MAX_S) vmStop();   // 60 s limit
   }, 250);
 }
 function vmStop() { if (vm.st !== 'rec' || !vm.rec) return; clearInterval(vm.tick); vm.tick = null; try { vm.rec.stop(); } catch { vmAbort(); } }
@@ -1289,17 +1289,17 @@ async function vmSend(devId) {
   if (vm.st !== 'review' || !vm.blob) return;
   const blob = vm.blob, mime = vm.mime, dur = vm.dur; vmReset(); vmUI();
   await audEnqueue(devId, blob, mime, dur);
-  toast(isOnline(devId) ? 'Enviant el missatge de veu…' : 'Desat al mòbil: s’enviarà quan la Iaia estigui connectada.');
+  toast(isOnline(devId) ? 'Enviant el missatge de veu…' : 'Desat al mòbil: s’enviarà quan la IAIA estigui connectada.');
 }
 
-/* ---------- arranque ---------- */
+/* ---------- startup ---------- */
 applyTheme();
 useTransport();
 render();
 setInterval(() => { if (hash() !== 'nuevo' && hash() !== 'ajustes') refresh(); }, 10000);
-/* Recarga automática cada 5 minutos: coge la versión nueva de la app (el service worker es "red primero")
-   y reconecta con el broker. Solo recarga si nadie está usando la app: no se interrumpe una llamada,
-   un mensaje a medio escribir ni los ajustes. Si no es el momento, lo reintenta cada 30 s. */
+/* Automatic reload every 5 minutes: picks up the new app version (the service worker is "network first")
+   and reconnects to the broker. It only reloads if nobody is using the app: it does not interrupt a call,
+   a half-written message or the settings. If it is not the moment, it retries every 30 s. */
 const AUTO_RELOAD_MS = 5 * 60 * 1000;
 const loadedAt = Date.now();
 function idleForReload() {
@@ -1315,5 +1315,5 @@ setInterval(() => {
   if (Date.now() - loadedAt >= AUTO_RELOAD_MS && idleForReload()) location.reload();
 }, 30000);
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  navigator.serviceWorker.register('sw.js').catch(() => { /* en entornos sin SW (vista previa) la app funciona igual */ });
+  navigator.serviceWorker.register('sw.js').catch(() => { /* in environments without a SW (preview) the app works anyway */ });
 }

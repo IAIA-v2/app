@@ -6,7 +6,7 @@ ok = fail = 0
 def chk(n, g, w):
     global ok, fail
     if g == w: ok += 1
-    else: fail += 1; print("FALLA", n, "->", g, "esperat", w)
+    else: fail += 1; print("FAIL", n, "->", g, "expected", w)
 chk("defecte 50", V.pct(), 50)
 chk("gain veu 50 = 0.50 (com abans)", V.gain("veu"), 0.5); chk("gain audio 50 = 0.30 (com abans)", V.gain("audio"), 0.3); chk("gain avis 50 = 0.22 (com abans)", V.gain("avis"), 0.22)
 V.set_pct(70, "t"); chk("set 70", V.pct(), 70); chk("persisteix (fitxer)", V._read()["pct"], 70)
@@ -19,7 +19,7 @@ chk("reset = 50", V.reset("t")["pct"], 50)
 r = V.get()["rev"]; V.set_pct(50, "t"); chk("rev puja", V.get()["rev"], r + 1)
 open(V.PATH, "w").write("{trencat"); chk("fitxer corrupte -> 50", V.pct(), 50)
 os.remove(V.PATH); chk("sense fitxer -> 50", V.pct(), 50)
-# concurrència: 20 fils canviant +10/-10 alhora acaben coherents (cap valor fora de rang, rev correlatiu)
+# concurrency: 20 threads changing +10/-10 at once end up consistent (no out-of-range value, consecutive rev)
 V.set_pct(50, "t"); r0 = V.get()["rev"]
 ts = [threading.Thread(target=lambda i=i: V.change(1 if i % 2 else -1, "t")) for i in range(20)]
 [t.start() for t in ts]; [t.join() for t in ts]
@@ -27,4 +27,4 @@ chk("concurrència: rev +20", V.get()["rev"], r0 + 20); chk("concurrència: 50",
 chk("paraules", [V.words(p) for p in (0, 50, 70, 100, 25)], ["zero", "cinquanta", "setanta", "cent", "vint-i-cinc"])
 chk("permisos 600", oct(os.stat(V.PATH).st_mode & 0o777), "0o600") if os.path.exists(V.PATH) else V.set_pct(50, "t")
 chk("permisos 600", oct(os.stat(V.PATH).st_mode & 0o777), "0o600")
-print("OK %d FALLES %d" % (ok, fail)); sys.exit(1 if fail else 0)
+print("OK %d FAILED %d" % (ok, fail)); sys.exit(1 if fail else 0)

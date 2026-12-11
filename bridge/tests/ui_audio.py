@@ -8,7 +8,7 @@ ok = bad = 0
 def check(n, g, w=True):
     global ok, bad
     if g == w: ok += 1
-    else: bad += 1; print("FALLA", n, "->", g, "(esperat", w, ")")
+    else: bad += 1; print("FAIL", n, "->", g, "(expected", w, ")")
 def files(): return set(os.listdir(os.path.expanduser("~/.local/share/iaia-audio/files")))
 init = """
 localStorage.setItem('iaia.settings', JSON.stringify({mode:'mqtt', url:'wss://%s%s', user:%s, pass:%s, prefix:'iaia', sound:false, name:'Prova'}));
@@ -26,33 +26,33 @@ try:
         check(name + " dos botons", pg.locator("#mic").count() == 1 and pg.locator("#vmic").count() == 1)
         check(name + " no se solapen", pg.evaluate("(()=>{const a=$('#mic').getBoundingClientRect(),b=$('#vmic').getBoundingClientRect();return a.left>=b.right})()"))
         before = files()
-        # --- gravar, escoltar, enviar ---
+        # --- record, listen, send ---
         pg.click("#vmic"); pg.wait_for_selector("#vmt", timeout=8000); time.sleep(2.4)
         t = pg.inner_text("#vmbar"); check(name + " mostra durada", "Gravant" in t and "/ 1:00" in t)
         pg.click("#vmbar [data-act=vmtoggle]"); pg.wait_for_selector("#vmbar .vp", timeout=8000)
         t = pg.inner_text("#vmbar"); check(name + " revisio", "Escolta" in t and "Envia" in t and "Torna a gravar" in t and "Cancel·la" in t)
         pg.click("#vmbar .vp-btn"); time.sleep(.8)
         check(name + " previa sona", pg.evaluate("AP.aid==='prev' && AP.el && AP.el.currentTime>0.2"))
-        pg.click("#vmbar .vp-btn")   # pausa
-        # tornar a gravar -> cancel·lar
+        pg.click("#vmbar .vp-btn")   # pause
+        # record again -> cancel
         pg.click("#vmbar [data-act=vmredo]"); pg.wait_for_selector("#vmt", timeout=8000); time.sleep(1.6); pg.click("#vmbar [data-act=vmtoggle]"); pg.wait_for_selector("#vmbar .vp")
         pg.click("#vmbar [data-act=vmcancel]"); check(name + " cancel·la", pg.evaluate("$('#vmbar').hidden && vm.st==='idle'"))
-        # gravar i enviar
+        # record and send
         pg.click("#vmic"); pg.wait_for_selector("#vmt"); time.sleep(2.2); pg.click("#vmbar [data-act=vmtoggle]"); pg.wait_for_selector("#vmbar .vp")
         pg.click("#vmbar [data-act=vmsend]")
         t_w = time.time()
-        while not (files() - before) and time.time() - t_w < 40: time.sleep(0.3)      # el fitxer arriba a la Pi
-        pg.wait_for_function("(S.audq[%r]||[]).length===0" % DEV, timeout=40000)   # i la Pi el dóna per rebut: la cua es buida
+        while not (files() - before) and time.time() - t_w < 40: time.sleep(0.3)      # the file reaches the Pi
+        pg.wait_for_function("(S.audq[%r]||[]).length===0" % DEV, timeout=40000)   # and the Pi acknowledges it: the queue empties
         new = files() - before; check(name + " fitxer a la Pi", len(new) == 1)
         aid = list(new)[0][:-4] if new else ""
         check(name + " cua buida", pg.evaluate("(S.audq[%r]||[]).length===0" % DEV))
-        # historial publicat per la Pi amb l'element d'àudio (mateix id)
+        # history published by the Pi with the audio item (same id)
         pg.wait_for_function("(S.hist[%r]||[]).some(i=>i.id==%r)" % (DEV, aid), timeout=20000) if False else None
-        # --- descàrrega des de la Pi (sense cau local) ---
+        # --- download from the Pi (no local cache) ---
         pg.evaluate("(a)=>Promise.all([audBlob.del('cache',a)]).then(()=>{ if(AP.urls[a]){delete AP.urls[a]} })", aid)
         r = pg.evaluate("(a)=>S.tr.audGet(%r,a).then(b=>({size:b.size,type:b.type}),e=>({err:e.message}))" % DEV, aid)
         check(name + " descarrega des de la Pi", ("size" in r and r["size"] > 1000), True)
-        # --- limits i errors ---
+        # --- limits and errors ---
         pg.evaluate("vmAbort()")
         pg.evaluate("()=>{navigator.mediaDevices.getUserMedia=()=>Promise.reject(Object.assign(new Error('x'),{name:'NotAllowedError'}))}")
         pg.click("#vmic"); pg.wait_for_selector("#vmbar.err"); check(name + " permis denegat", "permís" in pg.inner_text("#vmbar"))
@@ -64,7 +64,7 @@ try:
             pg.click("#vmic"); pg.wait_for_selector("#vmt"); pg.wait_for_selector("#vmbar .vp", timeout=75000)
             check(name + " limit 60 s (gravacio real)", pg.evaluate("vm.st==='review' && vm.dur<=60 && vm.dur>=59.5") )
             pg.click("#vmbar [data-act=vmcancel]")
-        # --- sense connexio: queda a la cua i s'envia en tornar ---
+        # --- offline: stays in the queue and is sent on return ---
         pg.evaluate("S.tr.stop()"); time.sleep(.3); before = files()
         pg.click("#vmic"); pg.wait_for_selector("#vmt"); time.sleep(2.2); pg.click("#vmbar [data-act=vmtoggle]"); pg.wait_for_selector("#vmbar .vp")
         pg.click("#vmbar [data-act=vmsend]"); time.sleep(1.5)
@@ -78,4 +78,4 @@ try:
         ctx.close()
     b.close()
 finally: srv.kill()
-print("OK", ok, "FALLES", bad)
+print("OK", ok, "FAILED", bad)

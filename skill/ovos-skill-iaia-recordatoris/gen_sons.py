@@ -1,4 +1,4 @@
-"""Genera els tons d'avís (res/so/*.wav). El so «defecte» és l'original res/avis.wav i no es genera."""
+"""Generates the notice tones (res/so/*.wav). The "defecte" sound is the original res/avis.wav and is not generated."""
 import numpy as np, wave, os
 SR = 22050
 out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ovos_skill_iaia_recordatoris", "res", "so")

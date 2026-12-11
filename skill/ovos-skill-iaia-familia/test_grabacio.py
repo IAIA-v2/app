@@ -7,7 +7,7 @@ ok = fail = 0
 def chk(n, c):
     global ok, fail
     if c: ok += 1
-    else: fail += 1; print("FALLA", n)
+    else: fail += 1; print("FAIL", n)
 rng = np.random.default_rng(1)
 def seg(s, amp):   # s segons de soroll d'amplitud amp
     return (rng.normal(0, amp, int(G.RATE * s))).astype(np.int16).tobytes()
@@ -53,5 +53,5 @@ for txt, esp in [("sí", "envia"), ("Vale", "envia"), ("d'acord", "envia"), ("En
                  ("torna a gravar", "repeteix"), ("no, torna a gravar-lo", "repeteix"), ("un altre cop", "repeteix"),
                  ("escolta'l", "escolta"), ("vull escoltar-lo", "escolta"), ("", None), ("avui fa sol", None), ("quina hora és", None), ("Vull enviar un missatge", None), ("vull enviar un missatge de veu", None), ("no sé si enviar-lo ara mateix", "cancela"), ("sí, envia-ho", "envia"), ("si", "envia"), ("endavant", "envia"), ("enviar", "envia"), ("En via", "envia"), ("Anbia", "envia"), ("En biol", "envia"), ("Un dia", "envia"), ("Enviar-lo", "envia"), ("bon dia", None), ("hola", None), ("adeu", None), ("vull enviar", None)]:
     chk("decideix %r" % txt, G.decideix(txt) == esp)
-print("OK %d FALLES %d" % (ok, fail))
+print("OK %d FAILED %d" % (ok, fail))
 sys.exit(1 if fail else 0)

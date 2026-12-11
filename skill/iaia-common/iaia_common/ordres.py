@@ -1,8 +1,7 @@
-"""Ordres de veu dins de la bústia (navegació). Pura: text → ordre. No depèn del motor de veu.
+"""Voice commands inside the mailbox (navigation). Pure: text -> command. Does not depend on the voice engine.
 
-Torna una de: tanca, bustia, msgs, antics, primer, ultim, seguent, anterior, repeteix, rec, rec_avui, rec_proper, continua, si, no, None.
-Només s'accepten ordres curtes i explícites (≤ 9 paraules); un soroll o una frase qualsevol no fa res.
-"""
+Returns one of: tanca, bustia, msgs, antics, primer, ultim, seguent, anterior, repeteix, rec, rec_avui, rec_proper, continua, si, no, None.
+Only short and explicit commands are accepted (<= 9 words); noise or any other phrase does nothing."""
 import re
 
 from .escoltat import norm

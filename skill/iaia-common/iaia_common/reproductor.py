@@ -1,8 +1,7 @@
-"""Reproducció d'àudios d'IAIA (missatges de la família) amb el volum general; el fitxer original MAI es modifica.
+"""Playback of IAIA audios (family messages) at the general volume; the original file is NEVER modified.
 
-Es descodifica a un wav temporal (que s'esborra sempre) i es toca amb pw-play al guany de la classe «audio». Mentre sona, si
-canvia el volum general (veu o app), es reajusta el mateix flux en viu (pw-cli), sense tallar-lo. Mai més de max_s segons.
-"""
+It is decoded to a temporary wav (always deleted) and played with pw-play at the "audio" class gain. While playing, if the
+general volume changes (voice or app), the same stream is readjusted live (pw-cli) without cutting it. Never longer than max_s seconds."""
 import json
 import os
 import subprocess
@@ -33,7 +32,7 @@ def _set_stream_gain(nid, g):
 
 
 def play_file(path, cancel=None, cls="audio", max_s=75, tmp_dir=None):
-    """Torna (ok, error). cancel: threading.Event (opcional) per aturar-lo en qualsevol moment."""
+    """Returns (ok, error). cancel: optional threading.Event to stop it at any moment."""
     fd, wav = tempfile.mkstemp(suffix=".wav", prefix="iaia-aud-", dir=tmp_dir)
     os.close(fd)
     proc = None
@@ -62,7 +61,7 @@ def play_file(path, cancel=None, cls="audio", max_s=75, tmp_dir=None):
                 except Exception:
                     proc.kill()
                 return False, "aturat"
-            if time.time() - last_chk > 0.4 and cmd[0] == "pw-play":      # volum en viu
+            if time.time() - last_chk > 0.4 and cmd[0] == "pw-play":      # live volume
                 last_chk = time.time()
                 cur = volum.get()["rev"]
                 if cur != rev:
@@ -85,7 +84,7 @@ def play_file(path, cancel=None, cls="audio", max_s=75, tmp_dir=None):
 
 
 def mic_mute(bus):
-    """Silencia el micròfon d'OVOS (no el volum ni la sensibilitat) només si no ho estava ja. Torna True si l'hem silenciat nosaltres."""
+    """Mutes the OVOS microphone (not the volume nor the sensitivity) only if it was not already muted. Returns True if we muted it."""
     from ovos_bus_client.message import Message
     try:
         r = bus.wait_for_response(Message("mycroft.mic.get_status"), "mycroft.mic.get_status.response", timeout=2)

@@ -6,7 +6,7 @@ PLUGIN_ENTRY_POINT = "ovos-skill-iaia-recordatoris.iaia=ovos_skill_iaia_recordat
 setup(
     name="ovos-skill-iaia-recordatoris",
     version="0.1.0",
-    description="Iaia: recordatoris per data i hora dits per veu en català (sense avisos anticipats)",
+    description="IAIA: reminders by date and time spoken in Catalan (no advance notices)",
     packages=["ovos_skill_iaia_recordatoris"],
     package_data={"ovos_skill_iaia_recordatoris": ["locale/*/*/*", "res/*"]},
     install_requires=[],           # a propósito vacío: no debe tocar ovos-workshop ni ovos-bus-client

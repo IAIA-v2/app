@@ -1,10 +1,9 @@
-"""Interpreta la resposta a «Has escoltat el missatge?». Pura i sense dependències (no depèn del motor de veu).
+"""Interprets the answer to "Did you listen to the message?". Pure and dependency-free (does not depend on the voice engine).
 
-Torna 'si' | 'no' | 'repeteix' | None (ambigu, soroll o res). Prioritats: tornar-lo a escoltar > negació > afirmació.
-Només s'accepta una afirmació EXPLÍCITA i curta (no qualsevol frase ni una coincidència aproximada): un soroll, «bon dia»
-o una altra ordre no confirmen res. Una confirmació d'aquí NO val com a autorització d'enviar un àudio ni com a confirmació
-d'un recordatori (altres mòduls, altres preguntes).
-"""
+Returns 'si' | 'no' | 'repeteix' | None (ambiguous, noise or nothing). Priorities: listen again > negation > affirmation.
+Only an EXPLICIT and short affirmation is accepted (not any phrase nor a fuzzy match): noise, "good morning"
+or another command confirm nothing. A confirmation here does NOT count as authorization to send an audio nor as confirmation
+of a reminder (other modules, other questions)."""
 import re
 import unicodedata
 
@@ -47,8 +46,8 @@ def decideix(text):
 
 
 def es_allucinacio(text, prompt, extra=("Quin missatge vols enviar?", "Has escoltat el missatge?")):
-    """Whisper, davant de silenci o soroll, «dicta» frases del seu initial_prompt (o de la pregunta que IAIA acaba de fer), sovint
-    barrejades. Es descarta si és exactament una d'aquestes frases o si gairebé TOTES les paraules (≥ 85 %, mínim 4) surten del prompt."""
+    """Whisper, faced with silence or noise, "dictates" phrases from its initial_prompt (or from the question IAIA just asked), often
+        mixed. It is discarded if it is exactly one of those phrases or if almost ALL the words (>= 85 %, minimum 4) come from the prompt."""
     import re
     n = norm(text)
     if not n:

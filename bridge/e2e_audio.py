@@ -1,4 +1,4 @@
-# Prova real contra el broker (WSS, Cloudflare): fa de «segon mòbil» amb el compte de la Pi. Els ids comencen per e2e- (no es publiquen).
+# Real test against the broker (WSS, Cloudflare): acts as a "second phone" with the Pi account. Ids start with e2e- (not published).
 import json, os, sys, time, base64, hashlib, subprocess, threading, ssl
 import paho.mqtt.client as mqtt
 C = json.load(open(os.path.expanduser("~/.config/iaia-bridge.json")))
@@ -42,15 +42,15 @@ def download(aid, rid):
     raw = b"".join(base64.b64decode(got[i]["data"]) for i in range(n))
     return {"ok": hashlib.sha256(raw).hexdigest() == sha, "bytes": len(raw), "n": n}
 res = {}
-w = mk(60, "e2e60.webm"); print("subida 60 s:", end=" ")
-t0 = time.time(); n, size, sha = upload(w, "e2e-test-60s"); print(n, "trozos", size, "bytes", round(time.time()-t0,1), "s")
+w = mk(60, "e2e60.webm"); print("upload 60 s:", end=" ")
+t0 = time.time(); n, size, sha = upload(w, "e2e-test-60s"); print(n, "chunks", size, "bytes", round(time.time()-t0,1), "s")
 a = wait(lambda a: a.get("id") == "e2e-test-60s" and a.get("stage") == "audio"); print("ack:", a)
-d = download("e2e-test-60s", "e2e-get-0001"); print("descarga:", d)
-# duplicado (reenvío tras reconexión)
-upload(w, "e2e-test-60s"); a2 = wait(lambda a: a.get("id") == "e2e-test-60s" and a.get("dup")); print("duplicado:", a2)
-# status de desconocido
+d = download("e2e-test-60s", "e2e-get-0001"); print("download:", d)
+# duplicate (resend after reconnection)
+upload(w, "e2e-test-60s"); a2 = wait(lambda a: a.get("id") == "e2e-test-60s" and a.get("dup")); print("duplicate:", a2)
+# status of an unknown id
 c.publish(f"{P}/{ID}/cmd", json.dumps({"type":"audio","op":"status","id":"e2e-nope-001"}), qos=1)
 print("status:", wait(lambda a: a.get("id") == "e2e-nope-001"))
-# inexistente
-print("get inexistente:", download("e2e-nope-001", "e2e-get-0002"))
+# nonexistent
+print("get nonexistent:", download("e2e-nope-001", "e2e-get-0002"))
 c.loop_stop()

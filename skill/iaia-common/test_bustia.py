@@ -6,7 +6,7 @@ ok = fail = 0
 def chk(n, got, esp):
     global ok, fail
     if got == esp: ok += 1
-    else: fail += 1; print("FALLA", n, "->", repr(got), "esperat", repr(esp))
+    else: fail += 1; print("FAIL", n, "->", repr(got), "expected", repr(esp))
 for t, e in [("Escolta els missatges", "msgs"), ("Reprodueix el primer missatge", "primer"), ("Posa'm l'últim missatge", "ultim"),
              ("Següent missatge", "seguent"), ("Missatge anterior", "anterior"), ("Torna'l a posar", "repeteix"),
              ("Escolta els missatges antics", "antics"), ("Quins recordatoris tinc?", "rec"), ("Digues-me els recordatoris d'avui", "rec_avui"),
@@ -15,7 +15,7 @@ for t, e in [("Escolta els missatges", "msgs"), ("Reprodueix el primer missatge"
              ("Vull escoltar els missatges", "msgs"), ("quina hora és", None), ("bon dia", None), ("", None), ("Tanca", "tanca"), ("Vale", "si"),
              ("no vull res", "tanca"), ("el següent", "seguent")]:
     chk("ordre %r" % t, O.parse(t), e)
-# dades sintètiques
+# synthetic data
 now = datetime(2026, 12, 9, 12, 0, tzinfo=B.TZ)
 store = {"items": [
  {"id": "a", "when": "2026-12-09T13:54:00+01:00", "reason": "Sortir", "state": "pending", "enabled": True, "prio": "no", "rep": {"freq": "daily"}},
@@ -45,4 +45,4 @@ t, o = B.resum([], a, [], [])
 chk("només antics", o, ["antics"])
 chk("quan ahir", B.quan(datetime(2026,12,8,10,0,tzinfo=B.TZ), now, prefix="d"), "d'ahir a les 10:00")
 chk("quan altra", B.quan(datetime(2026,12,3,10,0,tzinfo=B.TZ), now, prefix="d"), "del dijous 3 de desembre a les 10:00")
-print("OK %d FALLES %d" % (ok, fail)); sys.exit(1 if fail else 0)
+print("OK %d FAILED %d" % (ok, fail)); sys.exit(1 if fail else 0)

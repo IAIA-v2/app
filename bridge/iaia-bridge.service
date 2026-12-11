@@ -1,5 +1,5 @@
 [Unit]
-Description=Iaia bridge (MQTT <-> OVOS)
+Description=IAIA bridge (MQTT <-> OVOS)
 After=network-online.target ovos-messagebus.service
 Wants=network-online.target
 

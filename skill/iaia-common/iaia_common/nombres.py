@@ -1,4 +1,4 @@
-"""Percentatges dits en català («setanta per cent», «vint-i-cinc», «80 %»). Pura; torna None si no hi ha cap nombre clar."""
+"""Percentages spoken in Catalan ("setanta per cent", "vint-i-cinc", "80 %"). Pure; returns None if there is no clear number."""
 import re
 
 from .escoltat import norm
@@ -9,7 +9,7 @@ _D = {"vint": 20, "trenta": 30, "quaranta": 40, "cinquanta": 50, "seixanta": 60,
 
 
 def percentatge(text):
-    """Primer nombre 0-100 del text (xifres o lletres), o None."""
+    """First number 0-100 in the text (digits or words), or None."""
     t = (text or "").lower()
     m = re.search(r"(\d{1,3})\s*(?:%|per\s*cent|percent)?", t)
     if m:
@@ -37,6 +37,6 @@ def percentatge(text):
 
 
 def _context_num(toks, i):
-    """«un», «set», «nou»... poden ser altres paraules: només són nombre si van prop de «per cent» o «volum al»."""
+    """"un", "set", "nou"... may be other words: they only count as a number if close to "per cent" or "volum al"."""
     rest = " ".join(toks[i:i + 4])
     return "per cent" in rest or "percent" in rest or i == len(toks) - 1 or "al " + toks[i] in " ".join(toks)

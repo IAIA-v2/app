@@ -1,15 +1,14 @@
-"""Analizador de fecha, hora y motivo de un recordatorio dicho en catalán.
+"""Parser of the date, time and reason of a reminder spoken in Catalan.
 
-Funciones puras (sin OVOS, sin red) para poder probarlas con texto:
-  extract(text)              -> Spec  (qué ha dicho la persona: fecha, hora, parte del día, motivo)
-  resolve(spec, now)         -> Result (datetime final, o qué falta / qué es ambiguo / si es pasado)
-  quan_text(dt, now)         -> «demà a les deu del matí» (para hablar)
-  reason_second_person(txt)  -> «tinc visita» -> «tens visita»
+Pure functions (no OVOS, no network) so they can be tested with text:
+  extract(text)              -> Spec  (what the person said: date, time, part of day, reason)
+  resolve(spec, now)         -> Result (final datetime, or what is missing / ambiguous / whether it is in the past)
+  quan_text(dt, now)         -> "demà a les deu del matí" (for speaking)
+  reason_second_person(txt)  -> "tinc visita" -> "tens visita"
 
-Todas las comparaciones de texto se hacen sobre una copia «normalizada» (minúsculas, sin acentos) que conserva
-exactamente la misma longitud que el original: así las posiciones de los trozos reconocidos sirven para recortarlos
-del texto original y dejar solo el motivo.
-"""
+All text comparisons are done on a "normalized" copy (lowercase, no accents) that keeps
+exactly the same length as the original: so the positions of recognized pieces can be used to cut them
+out of the original text and leave only the reason."""
 import datetime as dt
 import re
 import unicodedata
@@ -18,16 +17,16 @@ from typing import Optional
 
 MONTHS = ["gener", "febrer", "marc", "abril", "maig", "juny", "juliol", "agost", "setembre", "octubre", "novembre", "desembre"]
 MONTHS_SPOKEN = ["gener", "febrer", "març", "abril", "maig", "juny", "juliol", "agost", "setembre", "octubre", "novembre", "desembre"]
-WEEKDAYS = ["dilluns", "dimarts", "dimecres", "dijous", "divendres", "dissabte", "diumenge"]   # lunes=0
+WEEKDAYS = ["dilluns", "dimarts", "dimecres", "dijous", "divendres", "dissabte", "diumenge"]   # Monday=0
 ONES = ["", "un", "dos", "tres", "quatre", "cinc", "sis", "set", "vuit", "nou", "deu", "onze", "dotze", "tretze",
         "catorze", "quinze", "setze", "disset", "divuit", "dinou"]
 TENS = {20: "vint", 30: "trenta", 40: "quaranta", 50: "cinquanta"}
 
-GRACE_S = 20          # un recordatorio para «ara mateix» no se considera pasado hasta pasados unos segundos
+GRACE_S = 20          # a reminder for "ara mateix" is not considered past until a few seconds have passed
 
 
 def norm(s):
-    """minúsculas y sin acentos, misma longitud que el original"""
+    """lowercase and without accents, same length as the original"""
     out = []
     for c in (s or "").lower().replace("’", "'").replace("`", "'"):
         d = unicodedata.normalize("NFD", c)
@@ -35,7 +34,7 @@ def norm(s):
     return "".join(out)
 
 
-# ---------- números ----------
+# ---------- numbers ----------
 _W = {"un": 1, "una": 1, "dos": 2, "dues": 2, "tres": 3, "quatre": 4, "cinc": 5, "sis": 6, "set": 7, "vuit": 8, "nou": 9,
       "deu": 10, "onze": 11, "dotze": 12, "tretze": 13, "catorze": 14, "quinze": 15, "setze": 16, "disset": 17,
       "divuit": 18, "dinou": 19, "vint": 20, "trenta": 30, "quaranta": 40, "cinquanta": 50}
@@ -54,7 +53,7 @@ def to_int(tok):
 
 
 def num_words(n, feminine=False):
-    """1..59 en lletra (per a la veu: Piper llegeix malament les xifres)"""
+    """1..59 in words (for the voice: Piper reads digits badly)"""
     if n == 1 and feminine:
         return "una"
     if n < 20:
@@ -65,30 +64,30 @@ def num_words(n, feminine=False):
     return TENS[t * 10] + ("-i-" if t == 2 else "-") + ONES[u]
 
 
-# ---------- especificación ----------
+# ---------- specification ----------
 @dataclass
 class Spec:
-    date: Optional[dt.date] = None          # fecha concreta ya resuelta (hoy/demà/30 de novembre…)
-    weekday: Optional[int] = None           # 0..6 si se dijo «divendres»
-    weekday_next: bool = False              # «que ve», «vinent», «proper»
-    day_only: Optional[int] = None          # «el dia 30» sin mes
+    date: Optional[dt.date] = None          # concrete date already resolved (today/tomorrow/30 November...)
+    weekday: Optional[int] = None           # 0..6 if "divendres" was said
+    weekday_next: bool = False              # "que ve", "vinent", "proper"
+    day_only: Optional[int] = None          # "el dia 30" without a month
     rel_days: Optional[int] = None          # avui=0, demà=1, demà passat=2
-    explicit_dm: Optional[tuple] = None     # (dia, mes, año|None)
-    delta: Optional[dt.timedelta] = None    # «d'aquí a cinc minuts»
-    hour: Optional[int] = None              # 0..23 si es inequívoca, 1..12 si hay que decidir matí/tarda
+    explicit_dm: Optional[tuple] = None     # (day, month, year|None)
+    delta: Optional[dt.timedelta] = None    # "d'aquí a cinc minuts"
+    hour: Optional[int] = None              # 0..23 if unambiguous, 1..12 if morning/afternoon must be decided
     minute: int = 0
     hour_ambiguous: bool = False
     part: Optional[str] = None              # mati / tarda / nit / migdia / matinada
     reason: Optional[str] = None
-    reason_prefix: str = ""                 # nada: reservado
+    reason_prefix: str = ""                 # nothing: reserved
 
 
 @dataclass
 class Result:
     when: Optional[dt.datetime] = None
-    need: Optional[str] = None              # "data" | "hora" | "franja" (matí/tarda) | None
+    need: Optional[str] = None              # "data" | "hora" | "franja" (morning/afternoon) | None
     past: bool = False
-    options: list = field(default_factory=list)   # para «franja»: datetimes candidatos
+    options: list = field(default_factory=list)   # for "franja": candidate datetimes
     spec: Optional[Spec] = None
 
 
@@ -103,7 +102,7 @@ _PART_MAP = {"mati": "mati", "matinada": "matinada", "migdia": "migdia", "tarda"
 
 
 def _cut(s, spans):
-    """trea de s els trossos (ini, fi) i deixa espais"""
+    """removes from s the pieces (start, end) and leaves spaces"""
     chars = list(s)
     for a, b in spans:
         for i in range(a, b):
@@ -112,7 +111,7 @@ def _cut(s, spans):
 
 
 def extract(text, bare_time=False):
-    """Analiza una frase. bare_time=True: la frase es solo una hora («deu», «les deu del matí»), para las respuestas."""
+    """Parses a phrase. bare_time=True: the phrase is only a time ("deu", "les deu del matí"), for answers."""
     orig = text or ""
     n = norm(orig)
     spans = []
@@ -128,7 +127,7 @@ def extract(text, bare_time=False):
             spans.append(mm.span())
         return mm
 
-    # --- relativo: d'aquí a ... ---
+    # --- relative: d'aquí a ... ---
     mm = take(r"\b(?:(?:d')?(?:aqui|aci)\s+(?:a\s+)?|dins\s+de\s+|en\s+)(mitja\s+hora|un\s+quart\s+d'hora|(" + NUM + r")\s+(minuts?|hor(?:a|es)|dies?|setman(?:a|es))(?:\s+i\s+(mitja|quart))?)\b")
     if mm and (mm.group(0).startswith(("d'", "dins", "aqui", "aci")) or mm.group(3)):
         g = mm.group(1)
@@ -151,10 +150,10 @@ def extract(text, bare_time=False):
             else:
                 sp.delta = dt.timedelta(weeks=k)
     elif mm:
-        spans.pop()   # «en» suelto dentro del motivo: no es un relativo
+        spans.pop()   # a loose "en" inside the reason: it is not a relative
 
     if sp.delta is None:
-        # --- fecha ---
+        # --- date ---
         mm = take(r"\b(?:el\s+)?(?:dia\s+)?(" + NUM + r")\s+(?:de\s+|d')(" + "|".join(MONTHS) + r")(?:\s+(?:de|del)\s+(\d{4}))?\b")
         if mm:
             sp.explicit_dm = (to_int(mm.group(1)), MONTHS.index(mm.group(2)) + 1, int(mm.group(3)) if mm.group(3) else None)
@@ -190,7 +189,7 @@ def extract(text, bare_time=False):
                 and sp.weekday is None and sp.day_only is None:
             sp.rel_days = 0
 
-        # --- parte del día ---
+        # --- part of the day ---
         mp = _PART_RE.search(n)
         if mp:
             sp.part = _PART_MAP[mp.group(1)]
@@ -201,14 +200,14 @@ def extract(text, bare_time=False):
                 sp.part = _PART_MAP[mp.group(1)]
                 spans.append(mp.span())
 
-        # --- hora ---
+        # --- time ---
         H = r"(" + NUM + r")"
         MIN = r"(" + NUM + r"|quart|mitja)"
         done = False
         mm = take(r"\b(?:a\s+|cap\s+a\s+|sobre\s+)?(?:les\s+|la\s+|l')?(un|dos|tres)\s+quarts?\s+(?:de\s+|d')(?:les\s+|la\s+)?" + H + r"\b")
         if mm:
             q, h = to_int(mm.group(1)), to_int(mm.group(2))
-            sp.hour, sp.minute = (h - 1) % 12 or 12, 15 * q          # «dos quarts de cinc» = 4:30
+            sp.hour, sp.minute = (h - 1) % 12 or 12, 15 * q          # "dos quarts de cinc" = 4:30
             if h == 1:
                 sp.hour = 12
             done = True
@@ -268,9 +267,9 @@ def extract(text, bare_time=False):
             elif sp.part == "migdia" and 1 <= sp.hour <= 12:
                 sp.hour = 12 if sp.hour in (11, 12) else sp.hour + 12 if sp.hour <= 4 else sp.hour
             elif 1 <= sp.hour <= 11:
-                sp.hour_ambiguous = True            # «a les cinc»: ¿del matí o de la tarda?
+                sp.hour_ambiguous = True            # "a les cinc": morning or afternoon?
 
-    # --- motivo ---
+    # --- reason ---
     rest = _cut(orig, spans)
     rest = re.sub(r"\s+", " ", rest).strip(" ,.;:!?-")
     for _ in range(3):
@@ -304,7 +303,7 @@ def resolve_date(sp, now):
                 return cand, cand < today
             cand = dt.date(today.year, mth, d)
             if cand < today:
-                if (today - cand).days <= 60:        # «el 20 de novembre» dicho el 25: es un error, no el año que ve
+                if (today - cand).days <= 60:        # "el 20 de novembre" said on the 25th: it is a mistake, not next year
                     return cand, True
                 cand = dt.date(today.year + 1, mth, d)
             return cand, False
@@ -327,8 +326,8 @@ def resolve_date(sp, now):
 
 
 def resolve(sp, now, tz=None):
-    """Convierte la especificación en una fecha y hora concretas, o dice qué falta.
-    now debe llevar zona horaria (aware)."""
+    """Converts the specification into a concrete date and time, or says what is missing.
+        now must be timezone-aware."""
     res = Result(spec=sp)
     if sp.delta is not None:
         res.when = (now + sp.delta).replace(second=0, microsecond=0)
@@ -366,7 +365,7 @@ def resolve(sp, now, tz=None):
     return res
 
 
-# ---------- cómo se dice ----------
+# ---------- how it is said ----------
 def _hour_name(h12, feminine_article=True):
     return "una" if h12 == 1 else "dues" if h12 == 2 else num_words(h12)
 
@@ -392,7 +391,7 @@ def _part_of(h, m):
 
 
 def time_text(h, m, simple_part=False):
-    """«les deu del matí», «dos quarts de cinc de la tarda»"""
+    '''"les deu del matí", "dos quarts de cinc de la tarda"'''
     part = _part_of(h, m)
     if simple_part and part == "de la matinada":
         part = "del matí"
@@ -420,7 +419,7 @@ def day_text(d, today, prefer_weekday=False, force_date=False):
     if prefer_weekday and 2 <= diff <= 7:
         return WEEKDAYS[d.weekday()]
     if force_date and diff >= 2:
-        diff = 99                      # «el 30 de novembre» es diu amb la data, no amb «dilluns»
+        diff = 99                      # "el 30 de novembre" is said with the date, not with "dilluns"
     if diff == 0:
         return "avui"
     if diff == 1:
@@ -456,7 +455,7 @@ def quan_text(dtm, now, delta=None, weekday=False, force_date=False):
     return "%s a %s" % (day_text(dtm.date(), now.date(), weekday, force_date), time_text(dtm.hour, dtm.minute, True))
 
 
-# ---------- persona: primera -> segunda ----------
+# ---------- person: first -> second ----------
 _SWAP = [
     (r"\bm'he de\b", "t'has de"), (r"\bhe de\b", "has de"), (r"\bhaig de\b", "has de"), (r"\bhe d'", "has d'"),
     (r"\btinc que\b", "tens que"), (r"\btinc\b", "tens"), (r"\bhaig\b", "has"), (r"\bvull\b", "vols"), (r"\bpuc\b", "pots"),
@@ -482,7 +481,7 @@ def reason_second_person(txt):
 
 
 def reason_kind(txt2):
-    """«verb» si ya empieza por un verbo en segunda persona, «inf» si empieza por «de + infinitivo», «nom» si no"""
+    '''"verb" if it already starts with a second-person verb, "inf" if it starts with "de + infinitive", "nom" otherwise'''
     w = norm(txt2).split()
     if not w:
         return "nom"
@@ -493,20 +492,20 @@ def reason_kind(txt2):
     if re.search(r"(?:ar|er|re|ir)$", w[0]) and w[0] not in _NOT_INF:
         return "inf0"
     if len(w[0]) > 3 and w[0].endswith("i") and w[0] not in _NOT_SUBJ:
-        return "subj"                      # «prengui», «truqui»: es parla a la persona (prenguis)
+        return "subj"                      # "prengui", "truqui": the person is addressed (prenguis)
     if len(w[0]) > 4 and w[0].endswith("in"):
-        return "subj3"                     # «vinguin els fills»
+        return "subj3"                     # "vinguin els fills"
     return "nom"
 
 
 def _subj2(txt):
-    """«prengui la pastilla» -> «prenguis la pastilla»"""
+    '''"prengui la pastilla" -> "prenguis la pastilla"'''
     w = txt.split(" ", 1)
     return (w[0] + "s") + ((" " + w[1]) if len(w) > 1 else "")
 
 
 def reminder_sentence(reason):
-    """Frase para el aviso. Con motivo: «Recorda que avui tens visita al metge.»; sin motivo: la genérica."""
+    """Phrase for the notice. With a reason: "Recorda que avui tens visita al metge."; without a reason: the generic one."""
     if not reason:
         return "Tens un recordatori programat per ara."
     r2 = reason_second_person(reason)

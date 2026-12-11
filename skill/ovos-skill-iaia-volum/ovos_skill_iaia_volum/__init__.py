@@ -1,8 +1,7 @@
-"""Skill de volum general d'IAIA. Substitueix per veu l'antiga «ovos-skill-volume» (que movia l'altaveu del sistema).
+"""IAIA general volume skill. Replaces by voice the old "ovos-skill-volume" (which moved the system speaker).
 
-Un sol valor (iaia_common.volum, 0-100 %, 50 % = normal) que s'aplica a TOTES les reproduccions d'IAIA. Aquesta skill només el canvia
-i ho diu; no toca ni l'altaveu de PipeWire ni el micròfon. El pont (iaia-bridge) el publica a l'app en rebre «iaia.volum.changed».
-"""
+A single value (iaia_common.volum, 0-100 %, 50 % = normal) applied to ALL IAIA playbacks. This skill only changes it
+and says so; it touches neither the PipeWire speaker nor the microphone. The bridge (iaia-bridge) publishes it to the app on "iaia.volum.changed"."""
 from ovos_bus_client.message import Message
 from ovos_workshop.decorators import intent_handler
 from ovos_workshop.skills import OVOSSkill
@@ -13,7 +12,7 @@ from iaia_common import volum as VOL
 
 class IaiaVolumSkill(OVOSSkill):
     def _canvia(self, st_ant, st):
-        """Avisa el pont (que ho publica per MQTT a tots els familiars)."""
+        """Notifies the bridge (which publishes it over MQTT to all family members)."""
         self.bus.emit(Message("iaia.volum.changed", {"pct": st["pct"], "rev": st["rev"], "by": st["by"]}))
 
     def _diu(self, text):
@@ -26,7 +25,7 @@ class IaiaVolumSkill(OVOSSkill):
             return self._diu("Ja tinc el volum al màxim, al cent per cent.")
         st = VOL.change(+VOL.STEP, by="veu")
         self._canvia(ant, st)
-        self.log.info("Volum: %s -> %s (veu)", ant["pct"], st["pct"])
+        self.log.info("Volume: %s -> %s (voice)", ant["pct"], st["pct"])
         self._diu(f"D'acord, he pujat el volum al {VOL.words(st['pct'])} per cent.")
 
     @intent_handler("volum_baixa.intent")
@@ -36,7 +35,7 @@ class IaiaVolumSkill(OVOSSkill):
             return self._diu("Ja tinc el volum al mínim, al zero per cent. Pots dir «puja el volum» quan vulguis.")
         st = VOL.change(-VOL.STEP, by="veu")
         self._canvia(ant, st)
-        self.log.info("Volum: %s -> %s (veu)", ant["pct"], st["pct"])
+        self.log.info("Volume: %s -> %s (voice)", ant["pct"], st["pct"])
         self._diu(f"D'acord, he baixat el volum al {VOL.words(st['pct'])} per cent.")
 
     @intent_handler("volum_posa.intent")
@@ -48,7 +47,7 @@ class IaiaVolumSkill(OVOSSkill):
         ant = VOL.get()
         st = VOL.set_pct(p, by="veu")
         self._canvia(ant, st)
-        self.log.info("Volum: %s -> %s (veu, «%s»)", ant["pct"], st["pct"], utt[:50])
+        self.log.info("Volume: %s -> %s (voice, '%s')", ant["pct"], st["pct"], utt[:50])
         self._diu(f"D'acord, he posat el volum al {VOL.words(st['pct'])} per cent.")
 
     @intent_handler("volum_consulta.intent")
@@ -60,5 +59,5 @@ class IaiaVolumSkill(OVOSSkill):
         ant = VOL.get()
         st = VOL.reset(by="veu")
         self._canvia(ant, st)
-        self.log.info("Volum: %s -> %s (veu, normal)", ant["pct"], st["pct"])
+        self.log.info("Volume: %s -> %s (voice, normal)", ant["pct"], st["pct"])
         self._diu(f"D'acord, he posat el volum al {VOL.words(st['pct'])} per cent.")

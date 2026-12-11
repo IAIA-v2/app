@@ -1,15 +1,14 @@
-"""Skill «Bústia» d'IAIA: la persona gran consulta per veu els seus missatges de veu pendents i els recordatoris.
+"""IAIA "Mailbox" skill: the elderly person asks by voice for their pending voice messages and reminders.
 
-Tot el que diu ve dels registres reals (iaia_common.bustia): res no s'inventa ni passa per un LLM.
-Consultar mai marca res com a fet: només escoltar un missatge i dir «sí, l'he escoltat» el confirma (mai un recordatori).
+Everything it says comes from the real records (iaia_common.bustia): nothing is invented or passes through an LLM.
+Consulting never marks anything as done: only listening to a message and saying "yes, I listened to it" confirms it (never a reminder).
 
-Seguretat de la conversa (IAIA ha tingut problemes d'escoltar o parlar sense parar):
-  * una sola sessió alhora (candado) i el micròfon només es té agafat DURANT cada torn (parla/escolta/reprodueix); entre torns
-    s'allibera perquè un recordatori o una trucada de la família puguin passar;
-  * màxim MAX_TORNS torns i MAX_S segons; després de 2 torns seguits sense resposta clara, es tanca;
-  * «stop»/«cancel·la» tanquen en qualsevol moment; el micròfon del listener es retorna SEMPRE (finally + temporitzador);
-  * interruptor d'emergència: crear ~/.local/share/iaia-audio/bustia_off.
-"""
+Conversation safety (IAIA has had problems listening or speaking non-stop):
+  * a single session at a time (lock) and the microphone is held only DURING each turn (speak/listen/play); between turns
+    it is released so a reminder or a family call can get through;
+  * at most MAX_TORNS turns and MAX_S seconds; after 2 consecutive turns without a clear answer, it closes;
+  * "stop"/"cancel" close at any moment; the listener microphone is ALWAYS given back (finally + timer);
+  * emergency switch: create ~/.local/share/iaia-audio/bustia_off."""
 import os
 import threading
 import time
@@ -30,10 +29,10 @@ AUDIO_DIR = os.path.expanduser("~/.local/share/iaia-audio")
 BUSTIA_OFF = os.path.join(AUDIO_DIR, "bustia_off")
 MAX_TORNS = 30
 MAX_S = 600
-MAX_FALLS = 2                  # torns seguits sense ordre clara abans de tancar
-LOCK_TORN_S = 120              # espera màxima per agafar el micròfon en un torn (un recordatori en curs)
+MAX_FALLS = 2                  # consecutive turns without a clear command before closing
+LOCK_TORN_S = 120              # maximum wait to take the microphone in a turn (a reminder in progress)
 PLAY_MAX_S = 75
-MAX_REPLAYS = 3                # repeticions seguides del mateix missatge
+MAX_REPLAYS = 3                # consecutive repetitions of the same message
 
 
 class IaiaBustiaSkill(OVOSSkill):
@@ -45,7 +44,7 @@ class IaiaBustiaSkill(OVOSSkill):
     def _on_stop(self, message):
         self._cancel.set()
 
-    # ---------- entrades ----------
+    # ---------- entry points ----------
     @intent_handler("bustia.intent")
     def handle_bustia(self, message):
         self._obre(message, "bustia")
@@ -60,13 +59,13 @@ class IaiaBustiaSkill(OVOSSkill):
         if os.path.exists(BUSTIA_OFF):
             self.speak("La bústia està desactivada.", wait=True)
             return
-        if not self._sessio.acquire(blocking=False):          # ja n'hi ha una de oberta
+        if not self._sessio.acquire(blocking=False):          # one is already open
             return
         self._cancel.clear()
         try:
             self._sessio_bustia(message, inici)
         except Exception:
-            self.log.exception("Error a la bústia")
+            self.log.exception("Mailbox error")
             try:
                 self.speak("Hi ha hagut un problema amb la bústia.", wait=True)
             except Exception:
@@ -75,19 +74,19 @@ class IaiaBustiaSkill(OVOSSkill):
             self._cancel.clear()
             self._sessio.release()
 
-    # ---------- utilitats de torn ----------
+    # ---------- turn utilities ----------
     def _di(self, text):
         if not self._cancel.is_set():
             self.speak(text, wait=True)
 
     def _escolta(self, message):
-        """Escolta UNA resposta (sense «Yaya»). Torna el text normalitzat per a l'intèrpret («» si no hi ha res)."""
+        """Listens for ONE answer (without "Yaya"). Returns the text normalized for the interpreter ("" if nothing)."""
         if self._cancel.is_set():
             return ""
         r = (self.get_response(num_retries=0, message=message) or "").strip()
         if r and self._es_allucinacio(r):
             return ""
-        self.log.info("Bústia: he entès «%s»", r[:60])
+        self.log.info("Mailbox: understood '%s'", r[:60])
         return r
 
     def _es_allucinacio(self, text):
@@ -113,13 +112,13 @@ class IaiaBustiaSkill(OVOSSkill):
                 wd.cancel()
             time.sleep(0.8)
 
-    # ---------- la sessió ----------
+    # ---------- the session ----------
     def _sessio_bustia(self, message, inici):
         t0 = time.time()
         st = {"lista": [], "i": -1, "recs": [], "pos": 0, "mode": None, "repes": 0}
         falls = 0
         cmd = inici
-        prompt = None                 # frase a dir abans d'escoltar la propera ordre
+        prompt = None                 # phrase to say before listening for the next command
         for torn in range(MAX_TORNS):
             if self._cancel.is_set():
                 break
@@ -129,9 +128,9 @@ class IaiaBustiaSkill(OVOSSkill):
             tanca = False
             with ML.hold(timeout=LOCK_TORN_S, cancel=self._cancel) as got:
                 if not got:
-                    self.log.warning("Bústia: micròfon ocupat massa temps, es tanca")
+                    self.log.warning("Mailbox: microphone busy for too long, closing")
                     break
-                if cmd is None:                                       # cal escoltar una ordre
+                if cmd is None:                                       # a command must be listened for
                     if prompt:
                         self._di(prompt)
                     r = self._escolta(message)
@@ -148,19 +147,19 @@ class IaiaBustiaSkill(OVOSSkill):
                     cmd, prompt, tanca = self._executa(cmd, st, message)
             if tanca:
                 break
-            time.sleep(0.5)                                           # el micròfon queda lliure entre torns
-        self.log.info("Bústia tancada (%.0f s)", time.time() - t0)
+            time.sleep(0.5)                                           # the microphone is left free between turns
+        self.log.info("Mailbox closed (%.0f s)", time.time() - t0)
 
     def _resp_curta(self, r):
-        """Una resposta de sí/no (p. ex. «vale») en context de pregunta."""
+        """A yes/no answer (e.g. "vale") in a question context."""
         d = ESC.decideix(r)
         return {"si": "si", "no": "no"}.get(d)
 
     def _executa(self, cmd, st, message):
-        """Executa una ordre dins d'un torn amb el micròfon agafat. Torna (propera_ordre|None, frase_pregunta|None, tancar)."""
+        """Runs a command inside a turn with the microphone held. Returns (next_command|None, question_phrase|None, close)."""
         pend, antics = BU.missatges()
         prog, pend_rec = BU.recordatoris()
-        if st["mode"] == "msgs" and cmd == "si":                 # «sí» a «Vols el següent missatge?»
+        if st["mode"] == "msgs" and cmd == "si":                 # "yes" to "Do you want the next message?"
             cmd = "seguent"
         if cmd == "tanca":
             self._di("Tanco la bústia.")
@@ -227,7 +226,7 @@ class IaiaBustiaSkill(OVOSSkill):
             return "bustia", None, False
         return None, "Pots dir: escolta els missatges, els recordatoris o tanca la bústia.", False
 
-    # ---------- missatges ----------
+    # ---------- messages ----------
     def _missatge(self, st, message, repeteix=False):
         it = st["lista"][st["i"]]
         if not repeteix:
@@ -240,12 +239,12 @@ class IaiaBustiaSkill(OVOSSkill):
             return None, "Vols tornar a la bústia o tancar-la?", False
         ES.push("played", it["id"])
         self.bus.emit(Message("iaia.audio.spool"))
-        if it.get("conf") != "pending":                               # ja confirmat (o d'abans): no es torna a preguntar
+        if it.get("conf") != "pending":                               # already confirmed (or from before): it is not asked again
             return None, "Vols el següent missatge, tornar a la bústia o tancar-la?", False
         self._di("Has escoltat el missatge?")
         r = self._escolta(message)
         d = ESC.decideix(r)
-        self.log.info("Bústia: missatge %s -> %s", it["id"], d or ORD.parse(r) or "sense resposta clara")
+        self.log.info("Mailbox: message %s -> %s", it["id"], d or ORD.parse(r) or "sense resposta clara")
         if d == "si":
             ES.push("confirm", it["id"])
             self.bus.emit(Message("iaia.audio.spool"))
@@ -262,7 +261,7 @@ class IaiaBustiaSkill(OVOSSkill):
             return c, None, False
         return None, "Ho deixo pendent. Vols el següent missatge, tornar a la bústia o tancar-la?", False
 
-    # ---------- recordatoris ----------
+    # ---------- reminders ----------
     def _recordatoris(self, cmd, st, prog, pend_rec):
         if cmd == "rec_avui":
             llista = BU.d_avui(prog)

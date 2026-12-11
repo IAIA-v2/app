@@ -8,7 +8,7 @@ ok = bad = 0
 def check(n, g, w=True):
     global ok, bad
     if g == w: ok += 1
-    else: bad += 1; print("FALLA", n, "->", g, "(esperat", w, ")")
+    else: bad += 1; print("FAIL", n, "->", g, "(expected", w, ")")
 VF = os.path.expanduser("~/.local/share/iaia-volum/volum.json")
 def vol(): return json.load(open(VF))
 init = """
@@ -31,23 +31,23 @@ try:
         pg.click("#volpanel [data-act=volminus]"); pg.click("#volpanel [data-act=volminus]") if False else None
         pg.wait_for_function("document.querySelector('#volpct').textContent.trim()==='50 %'", timeout=15000)
         check(name + " -10 aplicat a la Pi", vol()["pct"] == 50)
-        # lliscar: moltes entrades, el valor final arriba i no s'envien desenes d'ordres
+        # slide: many inputs, the final value arrives and dozens of commands are not sent
         rev0 = vol()["rev"]
         pg.evaluate("""(async()=>{const r=document.querySelector('#volr');for(const v of [55,60,65,70,75,80,85,90,85,80,75]){r.value=v;r.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(k=>setTimeout(k,60));}r.dispatchEvent(new Event('change',{bubbles:true}));})()""")
         pg.wait_for_function("document.querySelector('#volpct').textContent.trim()==='75 %%' && !S.volp['%s']" % DEV, timeout=15000)
         v = vol(); check(name + " valor final 75", v["pct"] == 75); check(name + " poques ordres (%d)" % (v["rev"] - rev0), v["rev"] - rev0 <= 4)
-        # sincronització veu->app: canvi fet a la Pi arriba a l'app sense tocar-la
+        # voice->app sync: a change made on the Pi reaches the app without touching it
         subprocess.run([OVOS, "-c", "from iaia_common import volum as v; v.set_pct(30,'veu')"], check=True)
         subprocess.run([sys.executable, "-c", "pass"])
-        # el pont només ho sap pel bus/heartbeat: es força amb l'esdeveniment del bus
+        # the bridge only knows through the bus/heartbeat: forced with the bus event
         subprocess.run([OVOS, "-c", "from ovos_bus_client import MessageBusClient, Message;b=MessageBusClient();b.run_in_thread();import time;time.sleep(1);b.emit(Message('iaia.volum.changed',{'pct':30}));time.sleep(.5)"])
         pg.wait_for_function("document.querySelector('#volpct').textContent.trim()==='30 %'", timeout=15000); check(name + " veu->app 30", True)
-        # fora de línia: controls desactivats i avís de dades no actualitzades
+        # offline: controls disabled and a stale-data notice
         pg.evaluate("S.status['%s'].online=false; refresh()" % DEV); time.sleep(.3)
         check(name + " offline deshabilita", pg.evaluate("document.querySelector('#volr').disabled && document.querySelector('[data-act=volplus]').disabled"))
         check(name + " offline avisa", "pot no estar actualitzat" in pg.inner_text("#volpanel"))
         pg.evaluate("S.status['%s'].online=true; S.status['%s'].ts=Date.now(); refresh()" % (DEV, DEV))
-        # missatges: comptador + filtres
+        # messages: counter + filters
         check(name + " filtres", pg.locator("#logfilt .chip").count() == 3)
         txt = pg.inner_text("#logfilt")
         check(name + " comptador pendents", "pendent" in txt)
@@ -63,4 +63,4 @@ try:
 finally:
     srv.terminate()
     subprocess.run([OVOS, "-c", "from iaia_common import volum as v; v.reset('prova-ui')"])
-print("OK %d FALLES %d" % (ok, bad)); sys.exit(1 if bad else 0)
+print("OK %d FAILED %d" % (ok, bad)); sys.exit(1 if bad else 0)

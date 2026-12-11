@@ -9,5 +9,5 @@ for t, e in [("Posa el volum al cinquanta per cent", 50), ("posa el volum al set
              ("posa el volum al trenta per cent", 30), ("posa el volum al 55%", 55)]:
     r = P(t)
     if r == e: ok += 1
-    else: fail += 1; print("FALLA", t, r, e)
-print("OK %d FALLES %d" % (ok, fail)); sys.exit(1 if fail else 0)
+    else: fail += 1; print("FAIL", t, r, e)
+print("OK %d FAILED %d" % (ok, fail)); sys.exit(1 if fail else 0)
