@@ -8,7 +8,7 @@ ok = bad = 0
 def check(n, g, w=True):
     global ok, bad
     if g == w: ok += 1
-    else: bad += 1; print("FALLA", n, "->", g, "(esperat", w, ")")
+    else: bad += 1; print("FAIL", n, "->", g, "(expected", w, ")")
 VF = os.path.expanduser("~/.local/share/iaia-volum/volum.json")
 def vol(): return json.load(open(VF))
 init = """
@@ -63,4 +63,4 @@ try:
 finally:
     srv.terminate()
     subprocess.run([OVOS, "-c", "from iaia_common import volum as v; v.reset('prova-ui')"])
-print("OK %d FALLES %d" % (ok, bad)); sys.exit(1 if bad else 0)
+print("OK %d FAILED %d" % (ok, bad)); sys.exit(1 if bad else 0)

@@ -1,34 +1,33 @@
-"""Repeticions dels recordatoris (lògica pura, sense OVOS): càlcul de la propera aparició a l'hora local de Madrid.
+"""Reminder repetitions (pure logic, no OVOS): computation of the next occurrence in Madrid local time.
 
-Una repetició (`rep`) és un diccionari:
-  {"freq": "once"}                                             una sola vegada
+A repetition (`rep`) is a dictionary:
+  {"freq": "once"}                                             a single time
   {"freq": "daily|weekly|monthly|yearly", "interval": 1, "until": "2027-01-31"|None}
   {"freq": "custom", "unit": "days|weeks|months", "interval": 3, "days": [0, 2], "until": None}
-     (days = dies de la setmana, dilluns = 0; només té sentit amb unit = weeks)
+     (days = weekdays, Monday = 0; only meaningful with unit = weeks)
 
-L'hora es manté com a hora de rellotge a Europe/Madrid: un recordatori de les 09:00 segueix sonant a les 09:00 després
-del canvi d'horari (estiu/hivern). Si l'hora no existeix aquell dia (salt de març, 02:30), s'avança a l'hora vàlida
-següent (03:30); si es repeteix (octubre), s'usa la primera.
-Dia 31 en un mes més curt -> darrer dia del mes; 29 de febrer en any no de traspàs -> 28 de febrer.
-"""
+The time is kept as wall-clock time in Europe/Madrid: a 09:00 reminder keeps sounding at 09:00 after
+the daylight-saving change (summer/winter). If the time does not exist that day (March jump, 02:30), it moves to the next
+valid time (03:30); if it repeats (October), the first one is used.
+Day 31 in a shorter month -> last day of the month; February 29 in a non-leap year -> February 28."""
 import datetime as dt
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Madrid")
 FREQS = ("once", "daily", "weekly", "monthly", "yearly", "custom")
 UNITS = ("days", "weeks", "months")
-MAX_ITER = 40000                       # protecció (≈ 100 anys de repetició diària)
+MAX_ITER = 40000                       # protection (≈ 100 years of daily repetition)
 
 
 def local_dt(d, t):
-    """Data + hora de rellotge -> datetime vàlid a Madrid (normalitza els salts d'horari)."""
+    """Date + wall-clock time -> valid datetime in Madrid (normalizes the daylight-saving jumps)."""
     naive = dt.datetime.combine(d, t)
     aware = naive.replace(tzinfo=TZ)
     return aware.astimezone(dt.timezone.utc).astimezone(TZ)
 
 
 def norm_rep(rep):
-    """Valida i normalitza una repetició. Aixeca ValueError si no és vàlida."""
+    """Validates and normalizes a repetition. Raises ValueError if it is not valid."""
     rep = rep or {}
     freq = rep.get("freq", "once")
     if freq not in FREQS:
@@ -67,7 +66,7 @@ def _add_months(d, n):
 
 
 def occurrences(start, rep):
-    """Genera, en ordre, les aparicions (datetime amb tz) d'un recordatori que comença a `start` (aware, Madrid)."""
+    """Generates, in order, the occurrences (tz-aware datetimes) of a reminder starting at `start` (aware, Madrid)."""
     rep = norm_rep(rep)
     freq, t = rep["freq"], start.timetz().replace(tzinfo=None)
     d0 = start.astimezone(TZ).date()
@@ -99,8 +98,8 @@ def occurrences(start, rep):
 
 
 def next_after(start, rep, after, inclusive=False):
-    """Primera aparició posterior a `after` (o igual si inclusive). None si no n'hi ha més."""
-    ref = after.astimezone(dt.timezone.utc)          # comparació en UTC: correcta també dins l'hora repetida d'octubre
+    """First occurrence after `after` (or equal if inclusive). None if there are no more."""
+    ref = after.astimezone(dt.timezone.utc)          # comparison in UTC: also correct inside the repeated October hour
     for o in occurrences(start, rep):
         ou = o.astimezone(dt.timezone.utc)
         if ou > ref or (inclusive and ou == ref):
@@ -109,7 +108,7 @@ def next_after(start, rep, after, inclusive=False):
 
 
 def describe(rep):
-    """Text curt en català: «Cada 2 dies · fins al 31/12/2026»."""
+    """Short text in Catalan: "Cada 2 dies · fins al 31/12/2026"."""
     rep = norm_rep(rep)
     f = rep["freq"]
     if f == "once":

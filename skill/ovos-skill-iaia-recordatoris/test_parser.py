@@ -2,7 +2,7 @@ import sys, datetime as dt, zoneinfo, importlib.util
 spec = importlib.util.spec_from_file_location("parser", ""+__import__("os").path.join(__import__("os").path.dirname(__file__),"ovos_skill_iaia_recordatoris","parser.py")+"")
 P = importlib.util.module_from_spec(spec); sys.modules["parser"] = P; spec.loader.exec_module(P)
 tz = zoneinfo.ZoneInfo("Europe/Madrid")
-now = dt.datetime(2026, 11, 25, 13, 30, tzinfo=tz)   # dimecres
+now = dt.datetime(2026, 11, 25, 13, 30, tzinfo=tz)   # Wednesday
 fails = 0
 
 
@@ -18,7 +18,7 @@ def chk(t, when=None, need=None, past=False, reason="__", **k):
     if need is not None: ok &= r.need == need
     ok &= r.past == past
     if reason != "__": ok &= (sp.reason == reason)
-    print("OK   " if ok else "FALLA", t, "->", r.when and r.when.strftime("%d/%m %H:%M"), r.need, r.past, repr(sp.reason))
+    print("OK   " if ok else "FAIL", t, "->", r.when and r.when.strftime("%d/%m %H:%M"), r.need, r.past, repr(sp.reason))
     if not ok: fails += 1
 
 
@@ -78,4 +78,4 @@ for t in ["recorda'm demà a les deu del matí que tinc visita al metge", "posa'
     sp, r = run(t); print(P.confirm_sentence(P.quan_text(r.when, now, None, sp.weekday is not None, sp.explicit_dm is not None or sp.day_only is not None), sp.reason), " | ", P.reminder_sentence(sp.reason))
 sp, r = run("recorda'm d'aquí a cinc minuts que prengui la pastilla"); print(P.confirm_sentence(P.quan_text(r.when, now, sp.delta), sp.reason))
 for h, m in [(0, 0), (0, 30), (1, 5), (12, 0), (12, 15), (13, 0), (16, 30), (22, 45), (7, 50)]: print(h, m, P.time_text(h, m))
-print("RESULTAT:", "OK" if not fails else f"{fails} FALLADES")
+print("RESULTAT:", "OK" if not fails else f"{fails} FAILDES")

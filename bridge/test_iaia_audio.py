@@ -6,7 +6,7 @@ ok = fail = 0
 def chk(c, m):
     global ok, fail
     if c: ok += 1
-    else: fail += 1; print("FALLA:", m)
+    else: fail += 1; print("FAIL:", m)
 def mk(fmt, secs, name, extra=()):
     p = f"{d}/{name}"
     subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-f","lavfi","-i",f"sine=frequency=440:duration={secs}",*extra,p],check=True)
@@ -75,5 +75,5 @@ n=A.sweep_orphans(["aud-webm01"]); chk(A.exists("aud-webm01") and not A.exists("
 os.utime(A._stage_path("aud-inc-001"),(time.time()-9999,time.time()-9999)); A.sweep_staging(); chk(not os.path.exists(A._stage_path("aud-inc-001")), "staging caducado")
 # local wav ingest
 w=mk("wav",2,"w.wav"); ok2,dur,e=A.ingest_file("aud-loc-001",w); chk(ok2 and 1.5<dur<2.6, f"ingest {e}")
-print(f"OK {ok}  FALLOS {fail}"); shutil.rmtree(d)
+print(f"OK {ok}  FAILED {fail}"); shutil.rmtree(d)
 sys.exit(1 if fail else 0)

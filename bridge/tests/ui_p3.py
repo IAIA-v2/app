@@ -6,7 +6,7 @@ ok = bad = 0
 def check(n, g, w):
     global ok, bad
     if g == w: ok += 1
-    else: bad += 1; print("FALLA", n, g, w)
+    else: bad += 1; print("FAIL", n, g, w)
 try:
   with sync_playwright() as p:
     b = p.chromium.launch(executable_path=exe)
@@ -28,4 +28,4 @@ try:
         pg.screenshot(path=f"p3_{name}.png", full_page=True)
     b.close()
 finally: srv.kill()
-print("OK", ok, "FALLES", bad)
+print("OK", ok, "FAILED", bad)

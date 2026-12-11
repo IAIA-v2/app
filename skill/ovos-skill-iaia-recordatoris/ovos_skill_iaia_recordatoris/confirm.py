@@ -1,17 +1,16 @@
-"""Confirmació per veu d'un recordatori (lògica pura): decideix si la resposta de la persona és una confirmació.
+"""Spoken confirmation of a reminder (pure logic): decides whether the person's answer is a confirmation.
 
-Criteri conservador: només és «sí» una frase CURTA, sense negació ni dubte, que contingui una expressió afirmativa coneguda
-(o una variant natural). Soroll, respostes negatives, preguntes i frases ambigües NO confirmen.
-"""
+Conservative criterion: only a SHORT phrase, with no negation or doubt, containing a known affirmative expression
+(or a natural variant) is "yes". Noise, negative answers, questions and ambiguous phrases do NOT confirm."""
 import re
 import unicodedata
 
 MAX_PARAULES = 9
 
-# negacions o ajornaments: si en surt alguna, no es confirma (p. ex. «encara no», «no ho he fet», «després», «espera»)
+# negations or postponements: if any appears, it is not confirmed (e.g. "encara no", "no ho he fet", "després", "espera")
 _NEG_STRICT = re.compile(r"\b(no|ni|mai|encara|despres|mes tard|espera|espereu|deixa|deixeu|tampoc|nope|potser|quiza|quizas)\b")
 
-# expressions afirmatives (ja normalitzades: minúscules, sense accents ni puntuació)
+# affirmative expressions (already normalized: lowercase, no accents or punctuation)
 _SI = [
     r"si", r"vale", r"val", r"ok", r"okay", r"d ?acord", r"dacord", r"entes", r"entesos", r"entesa", r"enteses", r"entenc",
     r"perfecte", r"perfecto", r"molt be", r"be", r"be be", r"correcte", r"clar", r"clar que si", r"fet", r"ja esta", r"fet i fet",
@@ -34,7 +33,7 @@ def norm(t):
 
 
 def is_confirmation(text):
-    """True només si `text` és, sense ambigüitat, una resposta afirmativa."""
+    """True only if `text` is, unambiguously, an affirmative answer."""
     n = norm(text)
     if not n or len(n.split()) > MAX_PARAULES:
         return False

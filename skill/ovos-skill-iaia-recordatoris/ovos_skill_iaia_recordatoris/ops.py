@@ -1,32 +1,31 @@
-"""Operacions de l'app sobre els recordatoris (lògica pura, sense OVOS ni MQTT).
+"""App operations on reminders (pure logic, no OVOS or MQTT).
 
-La skill les aplica sota el seu pany sobre la mateixa llista que fa servir per als recordatoris per veu:
-no hi ha dos sistemes. Cada operació porta un id únic (`opid`); la Pi recorda el resultat de les ja aplicades i, si
-la mateixa operació arriba dues vegades (reentrega MQTT, cua del mòbil), torna el mateix resultat sense repetir-la.
+The skill applies them under its lock on the same list it uses for voice reminders:
+there are not two systems. Each operation carries a unique id (`opid`); the Pi remembers the result of those already applied and, if
+the same operation arrives twice (MQTT redelivery, phone queue), it returns the same result without repeating it.
 
-Operacions (op["op"]):
-  add     rid, reason, when_local ("YYYY-MM-DDTHH:MM", hora de Madrid), rep
-  edit    rid, rev (revisió que veia l'app), reason?, when_local?, rep?
+Operations (op["op"]):
+  add     rid, reason, when_local ("YYYY-MM-DDTHH:MM", Madrid time), rep
+  edit    rid, rev (revision the app saw), reason?, when_local?, rep?
   toggle  rid, enabled
-  cancel  rid, scope = "all" | "one" (només la propera aparició d'un recurrent)
-Resultat: {"ok": True, "rid", "item"} o {"ok": False, "error": codi, "msg": text en català, "item"?}.
-Codis: passat, invalid, no_trobat, conflicte, ja_executat.
-"""
+  cancel  rid, scope = "all" | "one" (only the next occurrence of a recurring one)
+Result: {"ok": True, "rid", "item"} or {"ok": False, "error": code, "msg": text in Catalan, "item"?}.
+Codes: passat, invalid, no_trobat, conflicte, ja_executat."""
 import datetime as dt
 
 from . import recurrence as R
 
 OPS_KEEP = 300
-SONS = ("defecte", "campana", "suau", "digital", "melodia", "alerta")   # «defecte» = res/avis.wav (el d'abans); la resta, res/so/<id>.wav
+SONS = ("defecte", "campana", "suau", "digital", "melodia", "alerta")   # "defecte" = res/avis.wav (the previous one); the rest, res/so/<id>.wav
 
 
 def norm_snd(v):
     return v if v in SONS else "defecte"
 
 
-# Importància: (segons entre avisos, segons de límit des de l'hora original). Només es configura des de l'app.
+# Importance: (seconds between notices, limit seconds from the original time). Only configured from the app.
 PRIOS = {"normal": (300, 1200), "important": (180, 900), "molt": (60, 300)}
-SENSE_REPETIR = "no"        # «No important»: es diu una sola vegada, sense escoltar, sense repetir i sense alerta als familiars
+SENSE_REPETIR = "no"        # "Not important": said only once, without listening, without repeating and without alerting the family
 PRIO_TITOL = {"normal": "Recordatori", "important": "Recordatori important", "molt": "Recordatori molt important"}
 
 
@@ -36,7 +35,7 @@ MAX_REASON = 200
 
 
 def public(it):
-    """Camps d'un recordatori que veuen les apps."""
+    """Fields of a reminder that the apps see."""
     return {"id": it["id"], "when": it["when"], "reason": it.get("reason") or "", "state": it["state"],
             "rep": it.get("rep") or {"freq": "once"}, "enabled": it.get("enabled", True), "rev": it.get("rev", 1),
             "src": it.get("src", "voice"), "series": it.get("series", ""), "fired": it.get("fired_at", ""), "snd": norm_snd(it.get("snd")),
@@ -59,7 +58,7 @@ def _parse_local(s):
 
 
 def _first(start, rep, now):
-    """Primera aparició vàlida a partir d'ara (la inicial si encara no ha passat)."""
+    """First valid occurrence from now on (the initial one if it has not passed yet)."""
     return R.next_after(start, rep, now, inclusive=False)
 
 
@@ -68,7 +67,7 @@ def _find(items, rid):
 
 
 def apply_op(items, applied, op, now):
-    """Aplica `op` sobre `items` (modifica la llista) i registra el resultat a `applied`. Retorna (resultat, canviat)."""
+    """Applies `op` on `items` (modifies the list) and records the result in `applied`. Returns (result, changed)."""
     opid = str(op.get("opid") or "")
     if opid and opid in applied:
         return dict(applied[opid]["res"], dup=True), False
@@ -107,7 +106,7 @@ def _apply(items, op, now):
     if kind == "cancel":
         if it["state"] == "cancelled":
             return {"ok": True, "rid": rid, "item": public(it)}, False
-        if it["state"] == "awaiting":                       # a mig avisar: es cancel·la i s'aturen les repeticions
+        if it["state"] == "awaiting":                       # in the middle of notifying: it is cancelled and the repetitions stop
             it["state"], it["cancelled_at"], it["rev"] = "cancelled", now.isoformat(), it.get("rev", 1) + 1
             return {"ok": True, "rid": rid, "item": public(it)}, True
         if it["state"] != "pending":
@@ -162,13 +161,12 @@ def _apply(items, op, now):
 
 
 def fire_due(items, now, max_retard_s):
-    """Revisa els pendents vençuts. Retorna (nous_en_confirmació, canviat). Marca l'estat ABANS que la skill parli (mai dos avisos).
+    """Reviews the overdue pending ones. Returns (new_awaiting_confirmation, changed). Marks the state BEFORE the skill speaks (never two notices).
 
-    - Puntual vençut dins la tolerància i activat: passa a «awaiting» (pendent de confirmació). Vençut abans (la Pi estava apagada)
-      o desactivat: «missed» (no realitzat), sense sonar.
-    - Recurrent: si l'aparició és recent i està activat, es crea un registre «awaiting» d'aquella aparició (amb el seu propi estat
-      de confirmació); la sèrie salta a la propera aparició vàlida. Si no n'hi ha més, la sèrie acaba (done).
-    """
+        - One-off overdue within tolerance and enabled: becomes "awaiting" (pending confirmation). Overdue earlier (the Pi was off)
+          or disabled: "missed" (not done), without sounding.
+        - Recurring: if the occurrence is recent and enabled, an "awaiting" record of that occurrence is created (with its own
+          confirmation state); the series jumps to the next valid occurrence. If there are no more, the series ends (done)."""
     new, changed = [], False
     for it in items:
         if it.get("state") != "pending":
@@ -212,15 +210,15 @@ def _to_awaiting(it, now):
 
 
 def due_steps(items, now, scale=1.0):
-    """Passos pendents de la confirmació: [(registre, "attempt"|"expire", k)] ordenats (més important primer, després més antic).
+    """Pending confirmation steps: [(record, "attempt"|"expire", k)] sorted (most important first, then oldest).
 
-    Els intents es compten des de l'hora ORIGINAL (when + k·interval): sense deriva. Si n'hi ha de perduts (skill ocupada, Pi
-    reiniciada) NO es recuperen: només es fa l'actual."""
+        Attempts are counted from the ORIGINAL time (when + k*interval): no drift. Lost ones (skill busy, Pi
+        restarted) are NOT recovered: only the current one is done."""
     out = []
     for it in items:
         if it.get("state") != "awaiting":
             continue
-        if norm_prio(it.get("prio")) == SENSE_REPETIR:       # un sol avís, mai venç ni alerta
+        if norm_prio(it.get("prio")) == SENSE_REPETIR:       # a single notice, never overdue nor alert
             if it.get("att_idx", -1) < 0:
                 out.append((it, "attempt", 0))
             continue
@@ -247,12 +245,12 @@ def confirm(it, now):
 
 
 def expire(it, now):
-    """Límit sense confirmació verbal. L'alerta als familiars es marca com a enviada (`alert_sent`) només quan s'ha emès."""
+    """Limit without spoken confirmation. The alert to the family is marked as sent (`alert_sent`) only once it has been emitted."""
     it["state"], it["expired_at"] = "unconfirmed", now.isoformat()
 
 
 def alert_texts(it):
-    """Títol i missatge de l'alerta als familiars. Només diu que NO s'ha rebut confirmació verbal (no que no s'hagi fet)."""
+    """Title and message of the alert to the family. It only says that NO spoken confirmation was received (not that it was not done)."""
     p = norm_prio(it.get("prio"))
     limit_min = PRIOS[p][1] // 60
     hh = dt.datetime.fromisoformat(it["when"]).astimezone(R.TZ).strftime("%H:%M")

@@ -8,7 +8,7 @@ ok = bad = 0
 def check(n, g, w=True):
     global ok, bad
     if g == w: ok += 1
-    else: bad += 1; print("FALLA", n, "->", g, "(esperat", w, ")")
+    else: bad += 1; print("FAIL", n, "->", g, "(expected", w, ")")
 def files(): return set(os.listdir(os.path.expanduser("~/.local/share/iaia-audio/files")))
 init = """
 localStorage.setItem('iaia.settings', JSON.stringify({mode:'mqtt', url:'wss://%s%s', user:%s, pass:%s, prefix:'iaia', sound:false, name:'Prova'}));
@@ -78,4 +78,4 @@ try:
         ctx.close()
     b.close()
 finally: srv.kill()
-print("OK", ok, "FALLES", bad)
+print("OK", ok, "FAILED", bad)
