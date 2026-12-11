@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Instalador interactivo de iaia-bridge (MQTT <-> OVOS) para la Raspberry Pi de Iaia.
+# Interactive installer for iaia-bridge (MQTT <-> OVOS) on the IAIA Raspberry Pi.
 #
-# Uso (como usuario "ovos", NO con sudo):
+# Usage (as user "ovos", NOT with sudo):
 #   curl -fsSL https://raw.githubusercontent.com/IAIA-v2/app-connexio/main/install.sh | bash
-#   (repositorio privado: añade  -H "Authorization: Bearer <TOKEN>"  al curl y  GITHUB_TOKEN=<TOKEN>  antes de bash)
-#   ./install.sh --uninstall      quita el servicio y el puente (conserva la configuración)
-#   ./install.sh --uninstall --purge   quita también la configuración y el código del dispositivo
+#   (private repository: add  -H "Authorization: Bearer <TOKEN>"  to curl and  GITHUB_TOKEN=<TOKEN>  before bash)
+#   ./install.sh --uninstall      removes the service and the bridge (keeps the configuration)
+#   ./install.sh --uninstall --purge   also removes the configuration and the device code
 #
-# Qué hace: comprueba el entorno, instala paho-mqtt solo si es seguro (dry-run), descarga el puente,
-# pregunta los datos del broker, crea ~/.config/iaia-bridge.json (permisos 600), activa el servicio
-# systemd --user y, al final, muestra la wifi a la que está conectada la Pi y el código QR de emparejado.
+# What it does: checks the environment, installs paho-mqtt only if safe (dry-run), downloads the bridge,
+# asks for the broker details, creates ~/.config/iaia-bridge.json (permissions 600), enables the
+# systemd --user service and, at the end, shows the wifi the Pi is connected to and the pairing QR code.
 set -euo pipefail
 
 REPO_RAW="${IAIA_REPO_RAW:-https://raw.githubusercontent.com/IAIA-v2/app-connexio/main}"
@@ -28,11 +28,11 @@ ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
-# Las respuestas se leen del terminal aunque el script llegue por tubería (curl | bash).
+# Answers are read from the terminal even if the script arrives through a pipe (curl | bash).
 TTY_SRC="${IAIA_TTY:-/dev/tty}"
 if ! ( : <"$TTY_SRC" ) 2>/dev/null; then die "No hay terminal interactivo. Descarga el script y ejecútalo con: bash install.sh"; fi
 exec 3<"$TTY_SRC"
-ask() {  # ask "texto" "valor_por_defecto"  -> escribe la respuesta en REPLY
+ask() {  # ask "text" "default_value"  -> writes the answer to REPLY
   local def="${2:-}" ans=""
   if [ -n "$def" ]; then printf '  %s [%s]: ' "$1" "$def" >&2; else printf '  %s: ' "$1" >&2; fi
   IFS= read -r ans <&3 || true
@@ -44,25 +44,25 @@ ask_secret() {
   IFS= read -r -s ans <&3 || true; printf '\n' >&2
   REPLY="$ans"
 }
-yesno() {  # yesno "pregunta" "s|n" -> 0 si sí
+yesno() {  # yesno "question" "s|n" -> 0 if yes
   local def="${2:-n}" ans
   ask "$1 (s/n)" "$def"; ans="$REPLY"
   case "$ans" in s|S|si|SI|Si|y|Y) return 0 ;; *) return 1 ;; esac
 }
 
-# Fuente de los ficheros: carpeta local (si se ejecuta desde un clon) o descarga.
+# Source of the files: local folder (if run from a clone) or download.
 SRC_DIR=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; fi
 LOCAL=""; [ -n "$SRC_DIR" ] && [ -f "$SRC_DIR/bridge/iaia-bridge.py" ] && LOCAL=1
 HDR=(); [ -n "${GITHUB_TOKEN:-}" ] && HDR=(-H "Authorization: Bearer $GITHUB_TOKEN")
-fetch() {  # fetch ruta_en_repo destino
+fetch() {  # fetch path_in_repo destination
   if [ -n "$LOCAL" ]; then cp "$SRC_DIR/$1" "$2"
   else curl -fsSL "${HDR[@]}" "$REPO_RAW/$1" -o "$2" || die "No se pudo descargar $1 desde $REPO_RAW (¿repositorio privado? usa GITHUB_TOKEN)."; fi
 }
 backup() { [ -e "$1" ] && cp -p "$1" "$1.bak-$STAMP" && ok "Copia de seguridad: $1.bak-$STAMP" || true; }
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
-# ---------------------------------------------------------------- desinstalar
+# ---------------------------------------------------------------- uninstall
 if [ "${1:-}" = "--uninstall" ]; then
   say "Desinstalando iaia-bridge"
   if [ -z "${IAIA_NO_SERVICE:-}" ]; then
@@ -75,7 +75,7 @@ if [ "${1:-}" = "--uninstall" ]; then
   exit 0
 fi
 
-# ---------------------------------------------------------------- 1. entorno
+# ---------------------------------------------------------------- 1. environment
 say "1/6 Comprobando el entorno"
 [ "$(id -u)" -ne 0 ] || die "No ejecutes este script como root ni con sudo. Usa el usuario 'ovos'."
 [ -x "$PY" ] || die "No encuentro el entorno de OVOS en $VENV (¿otro usuario o ruta? usa IAIA_VENV=...)."
@@ -115,7 +115,7 @@ else
   else ok "pip check sin avisos sobre workshop, bus-client ni padacioso"; fi
 fi
 
-# ---------------------------------------------------------------- 3. ficheros
+# ---------------------------------------------------------------- 3. files
 say "3/6 Instalando el puente"
 mkdir -p "$UNIT_DIR" "$(dirname "$LOG")" "$(dirname "$CONF")"
 backup "$BRIDGE_DST"; backup "$UNIT_DST"
@@ -123,7 +123,7 @@ fetch bridge/iaia-bridge.py "$BRIDGE_DST"; chmod 755 "$BRIDGE_DST"
 fetch bridge/iaia-bridge.service "$UNIT_DST"
 "$PY" -c "import ast,sys;ast.parse(open(sys.argv[1]).read())" "$BRIDGE_DST" && ok "Puente instalado en $BRIDGE_DST" || die "El puente descargado no es Python válido."
 
-# ---- 3b. skill de escucha (opcional): hace falta para «Llamar y esperar respuesta»
+# ---- 3b. listening skill (optional): required for "Call and wait for answer"
 SKILL_DIR="$HOME/iaia-skill-familia"; SKILL_CHANGED=""
 if yesno "¿Instalar también la skill de escucha (Iaia dice el mensaje, escucha y devuelve la respuesta)?" s; then
   mkdir -p "$SKILL_DIR/ovos_skill_iaia_familia/locale/ca-ES/intents"
@@ -155,7 +155,7 @@ if yesno "¿Instalar también la skill de escucha (Iaia dice el mensaje, escucha
   warn "Recuerda añadir $SKILL_DIR a DIRS en ~/iaia-sync.sh para que quede en el repositorio de copia."
 fi
 
-# ---------------------------------------------------------------- 4. configuración
+# ---------------------------------------------------------------- 4. configuration
 say "4/6 Configuración del broker MQTT"
 CODE=""
 if [ -f "$CONF" ]; then
@@ -202,7 +202,7 @@ PREFIX="$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1])).get('pref
 if timeout 6 bash -c "exec 4<>/dev/tcp/$HOST/$PORT" 2>/dev/null; then ok "Se puede alcanzar $HOST:$PORT"
 else warn "No se alcanza $HOST:$PORT desde la Pi (red, puerto o nombre incorrectos). El servicio se instalará igualmente."; fi
 
-# ---------------------------------------------------------------- 5. servicio
+# ---------------------------------------------------------------- 5. service
 say "5/6 Activando el servicio"
 if [ -n "${IAIA_NO_SERVICE:-}" ]; then
   warn "IAIA_NO_SERVICE definido: no se activa systemd (modo prueba)."
@@ -223,7 +223,7 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 6. resumen
+# ---------------------------------------------------------------- 6. summary
 if [ -n "$SKILL_CHANGED" ] && [ -z "${IAIA_NO_SERVICE:-}" ]; then
   warn "OVOS carga las skills al arrancar: hay que reiniciar ovos-skills para activar la skill de escucha."
   if yesno "¿Reiniciar ovos-skills ahora? (Iaia no responderá durante 40-60 s)" n; then

@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Instalador interactivo del broker MQTT (Mosquitto + TLS + WebSocket) para Iaia en una instancia
-# Ubuntu 22.04/24.04 (por ejemplo, EC2 de AWS). Ejecutar con sudo:
+# Interactive installer of the MQTT broker (Mosquitto + TLS + WebSocket) for IAIA on an
+# Ubuntu 22.04/24.04 instance (for example AWS EC2). Run with sudo:
 #
-#   sudo bash setup-mosquitto.sh                       configuración inicial (+ primer dispositivo)
-#   sudo bash setup-mosquitto.sh --add-device [CODIGO] da de alta una Iaia (crea su usuario de puente)
-#   sudo bash setup-mosquitto.sh --add-app-user [NOM]  crea un usuario para la app (familia)
-#   sudo bash setup-mosquitto.sh --grant USUARIO CODIGO  da a un usuario de la app acceso a una Iaia
-#   sudo bash setup-mosquitto.sh --remove-device CODIGO  elimina una Iaia y su usuario de puente
-#   sudo bash setup-mosquitto.sh --list                muestra dispositivos y accesos
+#   sudo bash setup-mosquitto.sh                       initial setup (+ first device)
+#   sudo bash setup-mosquitto.sh --add-device [CODE]   registers an IAIA (creates its bridge user)
+#   sudo bash setup-mosquitto.sh --add-app-user [NAME] creates a user for the app (family)
+#   sudo bash setup-mosquitto.sh --grant USER CODE     gives an app user access to an IAIA
+#   sudo bash setup-mosquitto.sh --remove-device CODE  removes an IAIA and its bridge user
+#   sudo bash setup-mosquitto.sh --list                shows devices and access
 #
-# Modelo de seguridad: cada Iaia tiene su propio usuario "pi-<CODIGO>" que solo puede tocar sus temas;
-# cada usuario de la app solo puede leer status/ack y escribir cmd de las Iaia a las que se le dio acceso.
-# Las contraseñas se guardan con hash en /etc/mosquitto/passwd; el fichero de permisos (acl) se genera
-# siempre desde /etc/mosquitto/iaia/, así que no lo edites a mano.
+# Security model: each IAIA has its own user "pi-<CODE>" that can only touch its topics;
+# each app user can only read status/ack and write cmd of the IAIAs it was given access to.
+# Passwords are stored hashed in /etc/mosquitto/passwd; the permissions file (acl) is always generated
+# from /etc/mosquitto/iaia/, so do not edit it by hand.
 set -euo pipefail
 
 ETC="${IAIA_ETC:-/etc/mosquitto}"
@@ -25,7 +25,7 @@ ACL="$ETC/acl"
 CERTS="$ETC/certs"
 CONFD="$ETC/conf.d/iaia.conf"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-TEST="${IAIA_TEST:-}"                      # solo para pruebas: no instala ni toca servicios
+TEST="${IAIA_TEST:-}"                      # for tests only: does not install or touch services
 
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -36,7 +36,7 @@ die()  { printf '\n\033[31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 TTY_SRC="${IAIA_TTY:-/dev/tty}"
 ( : <"$TTY_SRC" ) 2>/dev/null || die "No hay terminal interactivo. Descarga el script y ejecútalo con: sudo bash setup-mosquitto.sh"
 exec 3<"$TTY_SRC"
-ask() {  # ask "texto" "defecto" -> REPLY
+ask() {  # ask "text" "default" -> REPLY
   local def="${2:-}" ans=""
   if [ -n "$def" ]; then printf '  %s [%s]: ' "$1" "$def" >&2; else printf '  %s: ' "$1" >&2; fi
   IFS= read -r ans <&3 || true; REPLY="${ans:-$def}"
@@ -55,11 +55,11 @@ load_settings() {
   . "$SETTINGS"
 }
 
-# Guarda/actualiza la contraseña de un usuario con hash (sin pasarla por la línea de comandos).
-set_password() {  # set_password usuario contraseña
+# Stores/updates a user's password hashed (without passing it on the command line).
+set_password() {  # set_password user password
   local u="$1" p="$2" tmp; tmp="$(mktemp)"; chmod 600 "$tmp"
   printf '%s:%s\n' "$u" "$p" >"$tmp"
-  mosquitto_passwd -U "$tmp"                 # convierte SOLO esta línea a hash
+  mosquitto_passwd -U "$tmp"                 # converts ONLY this line to a hash
   touch "$PASSWD"; chmod 600 "$PASSWD"
   sed -i "/^$u:/d" "$PASSWD"
   cat "$tmp" >>"$PASSWD"; rm -f "$tmp"
@@ -83,8 +83,8 @@ regen_acl() {
 
 app_users() { [ -f "$PASSWD" ] && cut -d: -f1 "$PASSWD" | grep -v '^pi-' || true; }
 
-# ------------------------------------------------------------------ acciones
-add_app_user() {  # add_app_user [nombre]
+# ------------------------------------------------------------------ actions
+add_app_user() {  # add_app_user [name]
   load_settings
   local name="${1:-}"; GENERATED_APP_PASS=""
   [ -n "$name" ] || { ask "Nombre del usuario de la app (por ejemplo familia-garcia)" ""; name="$REPLY"; }
@@ -98,7 +98,7 @@ add_app_user() {  # add_app_user [nombre]
   APP_USER_CREATED="$name"
 }
 
-grant() {  # grant usuario codigo
+grant() {  # grant user code
   load_settings
   local u="$1" c="$2"
   [[ "$c" =~ $CODE_RE ]] || die "Código no válido: $c"
@@ -108,7 +108,7 @@ grant() {  # grant usuario codigo
   regen_acl; ok "$u puede ver y enviar mensajes a $c"
 }
 
-add_device() {  # add_device [codigo]
+add_device() {  # add_device [code]
   load_settings
   local c="${1:-}"
   [ -n "$c" ] || { ask "Código de la Iaia (el que salió en install.sh, IAIA-XXXX-XXXX)" ""; c="$REPLY"; }
@@ -150,7 +150,7 @@ list_all() {
   echo "  Accesos de la app (usuario código):"; [ -s "$ACCESS" ] && sed 's/^/    /' "$ACCESS" || echo "    (ninguno)"
 }
 
-selftest() {  # selftest codigo contraseña_pi
+selftest() {  # selftest code pi_password
   local c="$1" p="$2" out; out="$(mktemp)"
   say "Prueba de extremo a extremo (TLS + usuario + permisos)"
   mosquitto_sub -h "$DOMAIN" -p "$PORT_MQTT" --capath /etc/ssl/certs -u "pi-$c" -P "$p" \
@@ -164,7 +164,7 @@ selftest() {  # selftest codigo contraseña_pi
   rm -f "$out"
 }
 
-# ------------------------------------------------------------------ configuración inicial
+# ------------------------------------------------------------------ initial setup
 initial_setup() {
   if [ -f "$SETTINGS" ]; then
     warn "El broker ya está configurado. Para añadir Iaias usa --add-device; para ver el estado, --list."
@@ -204,7 +204,7 @@ initial_setup() {
     mkdir -p "$(dirname "$hook")"
     cat >"$hook" <<EOF
 #!/bin/sh
-# Copia el certificado renovado para Mosquitto y reinicia el broker.
+# Copies the renewed certificate for Mosquitto and restarts the broker.
 D=/etc/letsencrypt/live/$DOMAIN
 cp \$D/fullchain.pem $CERTS/fullchain.pem
 cp \$D/privkey.pem   $CERTS/privkey.pem
@@ -221,7 +221,7 @@ EOF
   say "4/5 Configuración del broker"
   backup "$CONFD"
   cat >"$CONFD" <<EOF
-# Generado por setup-mosquitto.sh ($STAMP)
+# Generated by setup-mosquitto.sh ($STAMP)
 per_listener_settings true
 
 # Raspberry Pi (MQTT + TLS)
@@ -233,7 +233,7 @@ allow_anonymous false
 password_file $PASSWD
 acl_file $ACL
 
-# App web (WebSocket + TLS)
+# Web app (WebSocket + TLS)
 listener $PORT_WS
 protocol websockets
 certfile $CERTS/fullchain.pem
