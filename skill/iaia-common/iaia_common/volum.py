@@ -65,26 +65,31 @@ def _lock():
         os.close(fd)
 
 
+def _store(new, by, cur):
+    """Writes the new state. The caller must hold the lock."""
+    st = {"pct": clamp(new), "rev": cur["rev"] + 1, "t": int(time.time()), "by": str(by)[:30]}
+    tmp = PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, PATH)
+    return st
+
+
 def set_pct(new, by=""):
     """Stores atomically and persistently. Returns the resulting state (it is only "applied" when this returns)."""
     with _lock():
-        cur = _read()
-        st = {"pct": clamp(new), "rev": cur["rev"] + 1, "t": int(time.time()), "by": str(by)[:30]}
-        tmp = PATH + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(st, f)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, PATH)
-        return st
+        return _store(new, by, _read())
 
 
 def change(delta=STEP, by=""):
-    """Relative to the value the Pi has right now (not to what each app sees): avoids conflicts between family members."""
+    """Relative to the value the Pi has right now (not to what each app sees): avoids conflicts between family members.
+    Read and write happen under the same lock, so concurrent changes are never lost."""
     with _lock():
         cur = _read()
-    return set_pct(cur["pct"] + int(delta), by)
+        return _store(cur["pct"] + int(delta), by, cur)
 
 
 def reset(by=""):
