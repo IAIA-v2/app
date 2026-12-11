@@ -1,9 +1,8 @@
-"""Dades REALS de la bústia d'IAIA (missatges de veu i recordatoris) i les frases que en surten. Sense motor de veu ni bus.
+"""REAL data of the IAIA mailbox (voice messages and reminders) and the sentences built from it. No voice engine or bus.
 
-Tot ve dels registres locals (historial del pont i magatzem de recordatoris); res no s'inventa ni es genera amb un LLM. Només
-LLEGEIX: consultar la bústia mai marca un recordatori com a fet ni un missatge com a confirmat (això ho fa només la confirmació).
-Reutilitzable tal qual si algun dia canvia el motor de veu (Moshi...).
-"""
+Everything comes from local records (bridge history and reminders store); nothing is invented or generated with an LLM. It only
+READS: consulting the mailbox never marks a reminder as done nor a message as confirmed (only the confirmation does that).
+Reusable as is if the voice engine ever changes (Moshi...)."""
 import json
 import os
 import time
@@ -14,7 +13,7 @@ HIST = os.path.expanduser("~/.local/state/iaia-bridge/history.json")
 REM = os.path.expanduser("~/.local/share/iaia-recordatoris/recordatoris.json")
 AUDIO_FILES = os.path.expanduser("~/.local/share/iaia-audio/files")
 TZ = ZoneInfo("Europe/Madrid")
-PAGINA = 3                       # elements per tongada: respostes curtes, es continua a petició
+PAGINA = 3                       # items per batch: short answers, continues on request
 
 DIES = ["dilluns", "dimarts", "dimecres", "dijous", "divendres", "dissabte", "diumenge"]
 MESOS = ["", "gener", "febrer", "març", "abril", "maig", "juny", "juliol", "agost", "setembre", "octubre", "novembre", "desembre"]
@@ -29,7 +28,7 @@ def num(n):
 
 
 def _json(path):
-    for k in range(3):                      # el pont escriu aquest fitxer: si es llegeix a mig canvi, es reintenta
+    for k in range(3):                      # the bridge writes this file: if read mid-change, retry
         try:
             with open(path) as f:
                 return json.load(f)
@@ -44,16 +43,16 @@ def now_local():
     return datetime.now(TZ)
 
 
-# ---------- Missatges de veu ----------
+# ---------- Voice messages ----------
 def _audio_ok(it):
     p = os.path.join(AUDIO_FILES, str(it.get("id", "")) + ".m4a")
     return os.path.isfile(p) and os.path.getsize(p) > 0
 
 
 def missatges(hist=None, check_file=True):
-    """Àudios de la família reproduïbles (amb fitxer). Torna (pendents, antics):
-    pendents = pendents de confirmació, de més antic a més nou (ordre d'arribada);
-    antics = la resta (confirmats o d'abans d'aquesta funció, sense evidència de confirmació), del més recent al més antic."""
+    """Playable audios from the family (with a file). Returns (pending, old):
+        pending = awaiting confirmation, oldest to newest (arrival order);
+        old = the rest (confirmed or from before this feature, no evidence of confirmation), newest to oldest."""
     h = hist if hist is not None else _json(HIST)
     its = [i for i in h.get("items", []) if i.get("kind") == "audio" and i.get("dir") != "out"
            and not str(i.get("id", "")).startswith("e2e-") and (not check_file or _audio_ok(i))]
@@ -74,7 +73,7 @@ def de_qui(name):
 
 
 def quan(dt, now=None, prefix=""):
-    """«avui a les 11:07», «ahir a les …», «dimarts 8 de desembre a les …». prefix: «d'» per a «d'avui»."""
+    """"today at 11:07", "yesterday at ...", "Tuesday 8 December at ...". prefix: "d'" for "d'avui"."""
     now = now or now_local()
     dt = dt.astimezone(TZ)
     d = (dt.date() - now.date()).days
@@ -99,7 +98,7 @@ def frase_missatge(it, now=None):
     return f"Missatge {de_qui(it.get('from'))}, {quan(t, now, prefix='d')}."
 
 
-# ---------- Recordatoris ----------
+# ---------- Reminders ----------
 def _dt(s):
     try:
         return datetime.fromisoformat(s).astimezone(TZ)
@@ -108,9 +107,9 @@ def _dt(s):
 
 
 def recordatoris(store=None, now=None):
-    """Torna (programats, pendents_confirmacio), cadascun llista de dicts {id, when(dt), reason, prio, rep}.
-    programats: futurs i actius (un recurrent surt una vegada, amb la propera aparició), per ordre cronològic.
-    pendents_confirmacio: ja han sonat i la persona no els ha confirmat encara (esperant resposta o sense confirmar)."""
+    """Returns (scheduled, pending_confirmation), each a list of dicts {id, when(dt), reason, prio, rep}.
+        scheduled: future and active (a recurring one appears once, with its next occurrence), in chronological order.
+        pending_confirmation: already rang and the person has not confirmed yet (awaiting answer or unconfirmed)."""
     st = store if store is not None else _json(REM)
     now = now or now_local()
     prog, pend = [], []
@@ -146,13 +145,13 @@ def d_avui(llista, now=None):
     return [e for e in llista if e["when"].date() == now.date()]
 
 
-# ---------- Resum d'obertura ----------
+# ---------- Opening summary ----------
 def _plural(n, un, molts):
     return f"{num(n)} {un if n == 1 else molts}"
 
 
 def resum(pend_veu, antics, prog, pend_rec):
-    """Frase d'obertura amb les xifres reals i la pregunta següent. Torna (text, opcions) amb opcions ⊂ {'msgs','antics','rec'}."""
+    """Opening sentence with the real figures and the next question. Returns (text, options) with options ⊂ {'msgs','antics','rec'}."""
     parts, opcions = [], []
     if pend_veu:
         parts.append(_plural(len(pend_veu), "missatge de veu pendent", "missatges de veu pendents"))

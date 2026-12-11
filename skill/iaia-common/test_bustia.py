@@ -15,7 +15,7 @@ for t, e in [("Escolta els missatges", "msgs"), ("Reprodueix el primer missatge"
              ("Vull escoltar els missatges", "msgs"), ("quina hora és", None), ("bon dia", None), ("", None), ("Tanca", "tanca"), ("Vale", "si"),
              ("no vull res", "tanca"), ("el següent", "seguent")]:
     chk("ordre %r" % t, O.parse(t), e)
-# dades sintètiques
+# synthetic data
 now = datetime(2026, 12, 9, 12, 0, tzinfo=B.TZ)
 store = {"items": [
  {"id": "a", "when": "2026-12-09T13:54:00+01:00", "reason": "Sortir", "state": "pending", "enabled": True, "prio": "no", "rep": {"freq": "daily"}},

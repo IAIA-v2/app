@@ -210,8 +210,8 @@ else
   : >"$LOG"
   systemctl --user daemon-reload
   systemctl --user enable iaia-bridge.service && systemctl --user restart iaia-bridge.service || die "No se pudo activar el servicio. Si estás por SSH prueba: export XDG_RUNTIME_DIR=/run/user/\$(id -u)"
-  for _ in $(seq 1 20); do grep -aq "Conectado al broker" "$LOG" 2>/dev/null && break; sleep 1; done
-  if grep -aq "Conectado al broker" "$LOG" 2>/dev/null; then ok "El puente se ha conectado al broker"
+  for _ in $(seq 1 20); do grep -aq "Connected to broker" "$LOG" 2>/dev/null && break; sleep 1; done
+  if grep -aq "Connected to broker" "$LOG" 2>/dev/null; then ok "El puente se ha conectado al broker"
   else
     warn "Todavía no veo la conexión al broker. Estado del servicio:"
     systemctl --user status iaia-bridge.service -n 15 --no-pager 2>&1 | sed 's/^/    /' || true

@@ -19,7 +19,7 @@ chk("reset = 50", V.reset("t")["pct"], 50)
 r = V.get()["rev"]; V.set_pct(50, "t"); chk("rev puja", V.get()["rev"], r + 1)
 open(V.PATH, "w").write("{trencat"); chk("fitxer corrupte -> 50", V.pct(), 50)
 os.remove(V.PATH); chk("sense fitxer -> 50", V.pct(), 50)
-# concurrència: 20 fils canviant +10/-10 alhora acaben coherents (cap valor fora de rang, rev correlatiu)
+# concurrency: 20 threads changing +10/-10 at once end up consistent (no out-of-range value, consecutive rev)
 V.set_pct(50, "t"); r0 = V.get()["rev"]
 ts = [threading.Thread(target=lambda i=i: V.change(1 if i % 2 else -1, "t")) for i in range(20)]
 [t.start() for t in ts]; [t.join() for t in ts]

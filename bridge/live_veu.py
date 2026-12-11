@@ -1,6 +1,6 @@
-"""Prova en viu de «Vull enviar un missatge de veu» (parla pel altaveu real!).
-Ús: live_veu.py <frase> <resposta1,resposta2,...|-> [wav a reproduir durant la gravació|-]
-Injecta les respostes de confirmació pel bus quan la skill acaba de preguntar; reprodueix el wav perquè el micro el senti."""
+"""Live test of "I want to send a voice message" (it speaks through the real speaker!).
+Usage: live_veu.py <phrase> <answer1,answer2,...|-> [wav to play during recording|-]
+Injects the confirmation answers on the bus once the skill has asked; plays the wav so the mic hears it."""
 import sys, time, subprocess, threading
 from ovos_bus_client import MessageBusClient, Message
 frase, resp, wav = sys.argv[1], [r for r in sys.argv[2].split(",") if r and r != "-"], (sys.argv[3] if len(sys.argv) > 3 else "-")
@@ -31,7 +31,7 @@ bus.on("mycroft.mic.mute", on); bus.on("mycroft.mic.unmute", on)
 bus.on("mycroft.audio.play_sound", on)
 t0 = time.time()
 bus.emit(Message("recognizer_loop:utterance", {"utterances": [frase], "lang": "ca-es"}))
-# la gravació comença quan el mic es silencia
+# recording starts when the mic goes silent
 bus.on("mycroft.mic.mute", beg)
 time.sleep(float(sys.argv[4]) if len(sys.argv) > 4 else 70)
 for l in log: print(*l)

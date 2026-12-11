@@ -1,13 +1,12 @@
-"""Volum general d'IAIA: UN sol valor (0-100 %) desat a la Pi i aplicat a TOTES les reproduccions d'IAIA.
+"""IAIA general volume: ONE value (0-100 %) stored on the Pi and applied to ALL IAIA playbacks.
 
-Independent del sistema de veu (Piper, Matxa, Moshi...): només decideix el guany de cada tipus de so; qui reprodueix
-(pw-play) l'aplica al seu propi flux. L'altaveu del sistema (PipeWire) i el micròfon NO es toquen mai.
+Independent of the voice system (Piper, Matxa, Moshi...): it only decides the gain of each sound type; whoever plays
+(pw-play) applies it to its own stream. The system speaker (PipeWire) and the microphone are NEVER touched.
 
-Escala: 50 % = el nivell «normal» d'abans (veu 0,50, àudio de família 0,30, so d'avís 0,22). Lineal respecte al 50 %.
-Seguretat: cada classe té un sostre (mai més fort que això) i un terra (el 0 % no deixa IAIA muda: així sempre es pot recuperar
-per veu o des de l'app; els avisos mai queden silenciats).
-Reversió: esborrar ~/.local/share/iaia-volum/ torna als valors fixos d'abans (50 %).
-"""
+Scale: 50 % = the previous "normal" level (voice 0.50, family audio 0.30, alert sound 0.22). Linear relative to 50 %.
+Safety: each class has a ceiling (never louder than that) and a floor (0 % does not leave IAIA mute: so it can always be recovered
+by voice or from the app; alerts are never silenced).
+Reversal: deleting ~/.local/share/iaia-volum/ returns to the previous fixed values (50 %)."""
 import contextlib
 import fcntl
 import json
@@ -20,12 +19,12 @@ LOCK = os.path.join(DIR, ".lock")
 DEFAULT = 50
 STEP = 10
 
-# classe: (guany al 50 %, sostre, terra)
+# class: (gain at 50 %, ceiling, floor)
 CLASSES = {
-    "veu": (0.50, 0.90, 0.05),     # veu de la Iaia, respostes, missatges de text, trucades, temporitzadors i senyals d'OVOS
-    "audio": (0.30, 0.55, 0.04),   # àudio original d'un familiar (més baix que la veu de la Iaia perquè no sigui exagerat)
-    "avis": (0.22, 0.45, 0.12),    # so dels recordatoris: terra alt, no es pot silenciar per accident
-    "senyal": (0.50, 0.75, 0.10),  # pitjada de gravació i altres senyals curts
+    "veu": (0.50, 0.90, 0.05),     # IAIA voice, answers, text messages, calls, timers and OVOS signals
+    "audio": (0.30, 0.55, 0.04),   # original audio from a family member (lower than IAIA's voice so it is not excessive)
+    "avis": (0.22, 0.45, 0.12),    # reminder sound: high floor, cannot be muted by accident
+    "senyal": (0.50, 0.75, 0.10),  # recording tap and other short signals
 }
 
 
@@ -47,7 +46,7 @@ def _read():
 
 
 def get():
-    """Valor real vigent (si el fitxer no existeix o és il·legible: 50 %, el normal)."""
+    """Real current value (if the file does not exist or is unreadable: 50 %, the normal one)."""
     return _read()
 
 
@@ -67,7 +66,7 @@ def _lock():
 
 
 def set_pct(new, by=""):
-    """Desa de forma atòmica i persistent. Torna l'estat resultant (només és «aplicat» quan això torna)."""
+    """Stores atomically and persistently. Returns the resulting state (it is only "applied" when this returns)."""
     with _lock():
         cur = _read()
         st = {"pct": clamp(new), "rev": cur["rev"] + 1, "t": int(time.time()), "by": str(by)[:30]}
@@ -82,7 +81,7 @@ def set_pct(new, by=""):
 
 
 def change(delta=STEP, by=""):
-    """Relatiu al valor que té la Pi ara mateix (no al que veu cada app): evita conflictes entre familiars."""
+    """Relative to the value the Pi has right now (not to what each app sees): avoids conflicts between family members."""
     with _lock():
         cur = _read()
     return set_pct(cur["pct"] + int(delta), by)
@@ -93,7 +92,7 @@ def reset(by=""):
 
 
 def gain(cls="veu", percent=None):
-    """Guany lineal (el que s'ha de passar a pw-play --volume) per a una classe de so."""
+    """Linear gain (what must be passed to pw-play --volume) for a sound class."""
     base, cap, floor = CLASSES.get(cls, CLASSES["veu"])
     p = pct() if percent is None else clamp(percent)
     return round(max(floor, min(cap, base * p / 50.0)), 3)
@@ -105,7 +104,7 @@ UNITS = ["", "un", "dos", "tres", "quatre", "cinc", "sis", "set", "vuit", "nou"]
 
 
 def words(p):
-    """Percentatge en lletres (per dir-lo bé en veu alta: «setanta», «vint-i-cinc»)."""
+    """Percentage in words (to say it properly aloud: "setanta", "vint-i-cinc")."""
     p = clamp(p)
     if p in WORDS:
         return WORDS[p]

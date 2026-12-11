@@ -1,14 +1,13 @@
-"""Missatges de veu d'IAIA: emmagatzematge i transferència per trossos (el pont `iaia-bridge.py` l'importa).
+"""IAIA voice messages: storage and chunked transfer (the bridge `iaia-bridge.py` imports it).
 
-Sense dependències d'OVOS ni de MQTT: només fitxers i ffmpeg, per poder-ho provar sol (test_iaia_audio.py).
+No OVOS or MQTT dependencies: only files and ffmpeg, so it can be tested on its own (test_iaia_audio.py).
 
-Disseny (docs/protocolo-mqtt.md §4.2 nonies):
-  * Els àudios viuen a la Raspberry (~/.local/share/iaia-audio/files/<id>.m4a, mode 600, carpeta 700). Mai a GitHub.
-  * Es transmeten per MQTT en trossos (base64 només en trànsit, mai a l'historial). L'historial només porta la referència.
-  * Format guardat: AAC mono 32 kbps dins M4A (el reprodueixen Android, iPhone, PC i ffmpeg). Entrada: webm/opus (Android),
+Design (docs/protocol-mqtt.md §4.2 nonies):
+  * Audios live on the Raspberry (~/.local/share/iaia-audio/files/<id>.m4a, mode 600, folder 700). Never on GitHub.
+  * They travel over MQTT in chunks (base64 only in transit, never in the history). The history only carries the reference.
+  * Stored format: mono 32 kbps AAC in M4A (played by Android, iPhone, PC and ffmpeg). Input: webm/opus (Android),
     mp4/aac (iPhone), ogg (Firefox), wav, mp3.
-  * Interruptor: crear el fitxer <base>/audio_off desactiva tot (rebuig amb missatge clar); config "audio": {"enabled": false} també.
-"""
+  * Switch: creating the file <base>/audio_off disables everything (rejected with a clear message); config "audio": {"enabled": false} too."""
 import base64
 import hashlib
 import json
@@ -20,14 +19,14 @@ import threading
 import time
 
 BASE = os.path.expanduser(os.environ.get("IAIA_AUDIO_DIR", "~/.local/share/iaia-audio"))
-MAX_SECONDS = 60                 # límit per missatge
-MAX_SECONDS_SLACK = 1.5          # tolerància del codificador
-MIN_SECONDS = 0.5                # més curt = buit
-MAX_UPLOAD_BYTES = 900 * 1024    # tamany màxim de l'arxiu pujat (60 s d'opus són ~100-200 KB)
-CHUNK_RAW = 36000                # bytes per tros (base64 ≈ 48 KB)
+MAX_SECONDS = 60                 # limit per message
+MAX_SECONDS_SLACK = 1.5          # encoder tolerance
+MIN_SECONDS = 0.5                # shorter = empty
+MAX_UPLOAD_BYTES = 900 * 1024    # maximum size of the uploaded file (60 s of opus is ~100-200 KB)
+CHUNK_RAW = 36000                # bytes per chunk (base64 ≈ 48 KB)
 MAX_CHUNKS = 30
-MAX_STAGING = 6                  # pujades alhora
-STAGING_TTL_S = 600              # un tros incomplet es descarta als 10 min
+MAX_STAGING = 6                  # simultaneous uploads
+STAGING_TTL_S = 600              # an incomplete chunk set is discarded after 10 min
 FF_TIMEOUT_S = 40
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,48}$")
 
@@ -100,7 +99,7 @@ def _probe_duration(path):
 
 
 def convert(src, dst):
-    """Converteix qualsevol entrada acceptada a M4A mono 32 kbps. Torna (ok, durada, error)."""
+    """Converts any accepted input to mono 32 kbps M4A. Returns (ok, duration, error)."""
     try:
         with open(src, "rb") as f:
             head = f.read(16)
@@ -143,7 +142,7 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-# ---------- Pujada (app -> Pi) ----------
+# ---------- Upload (app -> Pi) ----------
 def _stage_path(aid):
     return os.path.join(staging_dir(), aid)
 
@@ -164,10 +163,10 @@ def sweep_staging(now=None):
 
 
 def put_chunk(cmd):
-    """Rep un tros de pujada. cmd: id, i, n, data (base64), sha (sha256 de l'arxiu complet, hex), size (bytes de l'arxiu), mime, dur.
-    Torna un dict: {"state": "partial"|"done"|"exists"|"error", ...}.
-      partial: falten trossos (missing = llista)   done: assemblat, validat i desat (dur, size)
-      exists: ja el teníem (no es torna a processar ni a reproduir)   error: msg en català, code."""
+    """Receives an upload chunk. cmd: id, i, n, data (base64), sha (sha256 of the whole file, hex), size (file bytes), mime, dur.
+        Returns a dict: {"state": "partial"|"done"|"exists"|"error", ...}.
+          partial: chunks missing (missing = list)   done: assembled, validated and stored (dur, size)
+          exists: we already had it (not processed or played again)   error: msg in Catalan, code."""
     ensure_dirs()
     aid = cmd.get("id")
     if not valid_id(aid):
@@ -205,7 +204,7 @@ def put_chunk(cmd):
                 old = json.load(open(meta_p))
             except Exception:
                 old = None
-            if old and old != meta:                      # mateix id, dades diferents: no es barregen
+            if old and old != meta:                      # same id, different data: they are not mixed
                 return {"state": "error", "code": "conflict", "msg": "Identificador d'àudio repetit."}
         else:
             with open(meta_p, "w") as f:
@@ -218,7 +217,7 @@ def put_chunk(cmd):
         missing = [k for k in range(n) if k not in have]
         if missing:
             return {"state": "partial", "missing": missing, "have": len(have), "n": n}
-        # completo: ensamblar y validar
+        # complete: assemble and validate
         asm = os.path.join(d, "all.bin")
         h = hashlib.sha256()
         total = 0
@@ -243,7 +242,7 @@ def put_chunk(cmd):
 
 
 def missing_of(aid):
-    """Trossos que falten d'una pujada en curs (None si no n'hi ha cap en curs)."""
+    """Chunks missing from an upload in progress (None if there is none in progress)."""
     if not valid_id(aid):
         return None
     d = _stage_path(aid)
@@ -255,9 +254,9 @@ def missing_of(aid):
         return None
 
 
-# ---------- Baixada (Pi -> app) ----------
+# ---------- Download (Pi -> app) ----------
 def read_chunks(aid):
-    """Llista de dicts {i, n, data, sha, size, mime} d'un àudio desat; None si no existeix. `sha` = sha256 de l'arxiu complet."""
+    """List of dicts {i, n, data, sha, size, mime} of a stored audio; None if it does not exist. `sha` = sha256 of the whole file."""
     p = path_of(aid)
     if not p or not exists(aid):
         return None
@@ -268,9 +267,9 @@ def read_chunks(aid):
             for k, b in enumerate(parts)]
 
 
-# ---------- Ingesta local (àudio gravat per la Iaia) ----------
+# ---------- Local ingest (audio recorded by IAIA) ----------
 def ingest_file(aid, src):
-    """Converteix un arxiu gravat localment (wav) i el desa com a àudio de l'historial. Torna (ok, dur, error)."""
+    """Converts a locally recorded file (wav) and stores it as a history audio. Returns (ok, dur, error)."""
     ensure_dirs()
     if not valid_id(aid):
         return False, 0, "Identificador no vàlid."
@@ -281,7 +280,7 @@ def ingest_file(aid, src):
     return ok, dur, err
 
 
-# ---------- Neteja ----------
+# ---------- Cleanup ----------
 def delete(aid):
     p = path_of(aid)
     if p:
@@ -289,7 +288,7 @@ def delete(aid):
 
 
 def sweep_orphans(keep_ids):
-    """Esborra els fitxers que ja no són a l'historial (caducats o orfes). Només toca files/<id>.m4a de la carpeta pròpia."""
+    """Deletes the files that are no longer in the history (expired or orphaned). Only touches files/<id>.m4a in its own folder."""
     ensure_dirs()
     keep = set(keep_ids)
     n = 0

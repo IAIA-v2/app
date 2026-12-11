@@ -1,14 +1,13 @@
-"""Una sola escolta curta des d'una skill, també quan la skill comença la conversa (sense frase prèvia de la persona).
+"""A single short listen from a skill, also when the skill starts the conversation (no previous phrase from the person).
 
-Fets de OVOS (comprovats a la Pi): get_response només rep la resposta si la skill és «converse» de la sessió; una skill que
-parla pel seu compte s'hi ha d'apuntar abans i avisar el listener (sync). Sempre num_retries=0 (un sol intent, sense insistir).
-"""
+OVOS facts (checked on the Pi): get_response only receives the answer if the skill is "converse" for the session; a skill that
+speaks on its own must register first and notify the listener (sync). Always num_retries=0 (one attempt, no insisting)."""
 from ovos_bus_client.message import Message
 from ovos_bus_client.session import SessionManager
 
 
 def pregunta(skill, frase, apuntar=True):
-    """Diu la frase (esperant que acabi) i escolta UNA resposta. Torna el text («» si no hi ha res). Pot llançar excepcions."""
+    """Says the phrase (waiting for it to finish) and listens for ONE answer. Returns the text ("" if nothing). May raise exceptions."""
     skill.speak(frase, wait=True)
     return escolta(skill, apuntar)
 
