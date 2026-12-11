@@ -1,0 +1,7 @@
+# Extends the default gitleaks ruleset.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Placeholders used in docs and sanitized configs"
+regexes = ['''<API_KEY>''', '''<URL_DEL_SERVIDOR_LLM>''']
