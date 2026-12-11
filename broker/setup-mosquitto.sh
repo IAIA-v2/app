@@ -95,6 +95,7 @@ add_app_user() {  # add_app_user [name]
   set_password "$name" "$p"
   ok "Usuario de app creado: $name"
   [ -z "${GENERATED_APP_PASS:-}" ] || printf '    Contraseña generada (guárdala, no se vuelve a mostrar): %s\n' "$GENERATED_APP_PASS"
+  # shellcheck disable=SC2034  # read by the caller after the function returns
   APP_USER_CREATED="$name"
 }
 

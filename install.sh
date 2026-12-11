@@ -2,7 +2,7 @@
 # Interactive installer for iaia-bridge (MQTT <-> OVOS) on the IAIA Raspberry Pi.
 #
 # Usage (as user "ovos", NOT with sudo):
-#   curl -fsSL https://raw.githubusercontent.com/IAIA-v2/app-connexio/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/IAIA-v2/app/main/install.sh | bash
 #   (private repository: add  -H "Authorization: Bearer <TOKEN>"  to curl and  GITHUB_TOKEN=<TOKEN>  before bash)
 #   ./install.sh --uninstall      removes the service and the bridge (keeps the configuration)
 #   ./install.sh --uninstall --purge   also removes the configuration and the device code
@@ -12,7 +12,7 @@
 # systemd --user service and, at the end, shows the wifi the Pi is connected to and the pairing QR code.
 set -euo pipefail
 
-REPO_RAW="${IAIA_REPO_RAW:-https://raw.githubusercontent.com/IAIA-v2/app-connexio/main}"
+REPO_RAW="${IAIA_REPO_RAW:-https://raw.githubusercontent.com/IAIA-v2/app/main}"
 VENV="${IAIA_VENV:-$HOME/.venvs/ovos}"
 PY="$VENV/bin/python"
 BRIDGE_DST="$HOME/iaia-bridge.py"
