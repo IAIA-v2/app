@@ -9,8 +9,9 @@ Operations (op["op"]):
   edit    rid, rev (revision the app saw), reason?, when_local?, rep?
   toggle  rid, enabled
   cancel  rid, scope = "all" | "one" (only the next occurrence of a recurring one)
+  take    rid, from (a family member takes care of an unconfirmed reminder; the first one wins)
 Result: {"ok": True, "rid", "item"} or {"ok": False, "error": code, "msg": text in Catalan, "item"?}.
-Codes: passat, invalid, no_trobat, conflicte, ja_executat."""
+Codes: passat, invalid, no_trobat, conflicte, ja_executat, agafat."""
 import datetime as dt
 
 from . import recurrence as R
@@ -39,7 +40,8 @@ def public(it):
     return {"id": it["id"], "when": it["when"], "reason": it.get("reason") or "", "state": it["state"],
             "rep": it.get("rep") or {"freq": "once"}, "enabled": it.get("enabled", True), "rev": it.get("rev", 1),
             "src": it.get("src", "voice"), "series": it.get("series", ""), "fired": it.get("fired_at", ""), "snd": norm_snd(it.get("snd")),
-            "prio": norm_prio(it.get("prio")), "attempts": it.get("attempts", 0), "confirmed": it.get("confirmed_at", ""), "alert": bool(it.get("alert_sent"))}
+            "prio": norm_prio(it.get("prio")), "attempts": it.get("attempts", 0), "confirmed": it.get("confirmed_at", ""), "alert": bool(it.get("alert_sent")),
+            "taken_by": it.get("taken_by", ""), "taken_at": it.get("taken_at", "")}
 
 
 def _err(code, msg, item=None):
@@ -103,6 +105,18 @@ def _apply(items, op, now):
         return {"ok": True, "rid": rid, "item": public(it)}, True
     if it is None:
         return _err("no_trobat", "Aquest recordatori ja no existeix."), False
+    if kind == "take":                       # no `rev` check: taking care does not overwrite anything
+        name = " ".join(str(op.get("from") or "").split())[:30]
+        if not name:
+            return _err("invalid", "Falta el teu nom."), False
+        if it["state"] != "unconfirmed":
+            return _err("invalid", "Aquest recordatori no està pendent d'atendre.", it), False
+        if it.get("taken_by"):
+            if it["taken_by"] == name:
+                return {"ok": True, "rid": rid, "item": public(it)}, False
+            return _err("agafat", "%s ja se n'ocupa." % it["taken_by"], it), False
+        it["taken_by"], it["taken_at"] = name, now.isoformat()
+        return {"ok": True, "rid": rid, "item": public(it)}, True
     if kind == "cancel":
         if it["state"] == "cancelled":
             return {"ok": True, "rid": rid, "item": public(it)}, False

@@ -31,7 +31,7 @@ La Raspberry només fa connexions sortints: no cal obrir ports al router.
 
 1. **Broker:** `sudo bash broker/setup-mosquitto.sh` en una instància Ubuntu amb IP fixa i DNS. Detalls a [docs/instal-lacio.md](docs/instal-lacio.md).
 2. **Pont a la Pi** (com a usuari `ovos`, sense sudo): `bash install.sh`. Genera el codi `IAIA-XXXX-XXXX` i el QR d'aparellament.
-3. **App:** es serveix com a fitxers estàtics (GitHub Pages). En local: `python3 -m http.server 8080` i obre `http://localhost:8080` (mode demostració: Configuració → Simulador).
+3. **App:** es serveix com a fitxers estàtics (GitHub Pages). En local: `python3 -m http.server 8080` i obre `http://localhost:8080` (mode demostració: Configuració → Avançat → Simulador).
 
 ## Com canviar-ho
 

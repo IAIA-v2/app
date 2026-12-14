@@ -24,7 +24,7 @@ try:
         pg.goto("http://localhost:18432/index.html#d-" + DEV); 
         pg.wait_for_function("isOnline('%s')" % DEV, timeout=30000)
         check(name + " dos botons", pg.locator("#mic").count() == 1 and pg.locator("#vmic").count() == 1)
-        check(name + " no se solapen", pg.evaluate("(()=>{const a=$('#mic').getBoundingClientRect(),b=$('#vmic').getBoundingClientRect();return a.left>=b.right})()"))
+        check(name + " no se solapen", pg.evaluate("(()=>{const a=$('#mic').getBoundingClientRect(),b=$('#vmic').getBoundingClientRect();return a.bottom<=b.top})()"))
         before = files()
         # --- record, listen, send ---
         pg.click("#vmic"); pg.wait_for_selector("#vmt", timeout=8000); time.sleep(2.4)

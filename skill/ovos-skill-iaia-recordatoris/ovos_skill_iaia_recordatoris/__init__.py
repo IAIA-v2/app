@@ -68,6 +68,7 @@ class IaiaRecordatorisSkill(OVOSSkill):
         self.applied = {}                 # app operations already applied (opid -> result): avoids duplicates
         self.items = self._load()
         self._prune()
+        self._save()                       # writes the "take" capability the bridge passes on to the app
         self.add_event("iaia.reminders.op", self._on_op)
         self.add_event("iaia.reminders.test_scale", self._on_scale)
         self.add_event("iaia.reminders.stop_all", self._on_stop_all)
@@ -106,7 +107,7 @@ class IaiaRecordatorisSkill(OVOSSkill):
         os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(DB_PATH), prefix=".rec-")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"v": 2, "items": self.items, "ops": self.applied}, f, ensure_ascii=False, indent=1)
+            json.dump({"v": 2, "take": True, "items": self.items, "ops": self.applied}, f, ensure_ascii=False, indent=1)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, DB_PATH)      # atomic write: either the old file or the new one remains, never half

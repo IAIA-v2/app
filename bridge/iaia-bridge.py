@@ -271,6 +271,7 @@ def reminders_snapshot():
         with open(REM_PATH, encoding="utf-8") as f:
             d = json.load(f)
         items = d["items"] if isinstance(d, dict) else d
+        can_take = isinstance(d, dict) and d.get("take") is True      # written by skills that support "take"
         upd = int(os.path.getmtime(REM_PATH))
     except FileNotFoundError:
         return {"upd": int(time.time()), "items": []}
@@ -292,12 +293,13 @@ def reminders_snapshot():
             out.append({"id": i["id"], "when": i["when"], "reason": reason[:200], "state": i["state"], "fired": i.get("fired_at", ""),
                         "rep": i.get("rep") or {"freq": "once"}, "enabled": i.get("enabled", True), "rev": i.get("rev", 1),
                         "src": i.get("src", "voice"), "snd": i.get("snd") if i.get("snd") in SND_IDS else "defecte", "prio": i.get("prio") if i.get("prio") in ("normal", "important", "molt", "no") else "normal",
-                        "attempts": i.get("attempts", 0), "confirmed": i.get("confirmed_at", ""), "alert": bool(i.get("alert_sent")), "series": i.get("series", ""), "start": i.get("start", i["when"])})
+                        "attempts": i.get("attempts", 0), "confirmed": i.get("confirmed_at", ""), "alert": bool(i.get("alert_sent")), "series": i.get("series", ""), "start": i.get("start", i["when"]),
+                        "taken_by": str(i.get("taken_by") or "")[:30], "taken_at": i.get("taken_at", "")})
         except Exception:
             continue
     pend = sorted([i for i in out if i["state"] == "pending"], key=lambda i: i["when"])
     done = sorted([i for i in out if i["state"] != "pending"], key=lambda i: i["when"], reverse=True)[:REM_KEEP_DONE]
-    return {"upd": upd, "items": pend + done}
+    return {"upd": upd, "take": can_take, "items": pend + done}
 
 
 def ack(mid, **kw):
@@ -866,7 +868,7 @@ def on_connect(c, userdata, flags, rc, *extra):
 # ---- Reminders from the app: the iaia-recordatoris skill applies the operation; here it is only forwarded and confirmed ----
 rem_waiters = {}               # opid -> [Event, result]
 REM_TIMEOUT_S = 8
-REM_FIELDS = ("op", "rid", "reason", "when_local", "rep", "rev", "enabled", "scope", "snd", "prio")
+REM_FIELDS = ("op", "rid", "reason", "when_local", "rep", "rev", "enabled", "scope", "snd", "prio", "from")
 SND_IDS = ("defecte", "campana", "suau", "digital", "melodia", "alerta")
 
 
@@ -884,7 +886,7 @@ def do_rem(cmd):
     """Does not expire by age (operations may come from a queue stored while the Pi was off):
         they are idempotent because the skill remembers the opids already applied."""
     opid = str(cmd.get("id", ""))
-    if not opid or cmd.get("op") not in ("add", "edit", "toggle", "cancel"):
+    if not opid or cmd.get("op") not in ("add", "edit", "toggle", "cancel", "take"):
         return ack(opid, stage="rem", ok=False, error="invalid", msg="Operació no vàlida.")
     op = {k: cmd[k] for k in REM_FIELDS if k in cmd}
     op["opid"] = opid

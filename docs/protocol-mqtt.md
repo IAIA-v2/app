@@ -241,10 +241,11 @@ Orden (app → Pi, QoS 1). `id` = identificador único de la operación (`opid`)
 | `edit` | `rid`, `rev`, `reason?`, `when_local?`, `rep?` | Modifica. Si `rev` no coincide con la de la Pi → `conflicte`. |
 | `toggle` | `rid`, `enabled`, `rev?` | Activa/desactiva temporalmente. |
 | `cancel` | `rid`, `scope` = `all` \| `one` | `all`: cancela todo; `one`: salta solo la próxima aparición de un recurrente. |
+| `take` | `rid`, `from` | Un familiar **se ocupa** de un recordatorio `unconfirmed` («Ja me n'ocupo»). Gana el primero: a los demás se les responde `agafat`. No usa `rev`. |
 
 `rep`: `{"freq":"once"}`, o `{"freq":"daily|weekly|monthly|yearly","interval":1,"until":"YYYY-MM-DD"|null}`, o `{"freq":"custom","unit":"days|weeks|months","interval":N,"days":[0..6 (lunes=0)],"until":...}`.
 
-Respuesta (Pi → app, en `ack`): `{"id":"<opid>","stage":"rem","ok":true,"rid":"...","item":{...}}` o `{"ok":false,"error":"<código>","msg":"<texto en catalán>"}`. Códigos: `passat` (fecha ya pasada), `invalid`, `no_trobat`, `conflicte`, `ja_executat`, `no_disponible` (la skill no respondió: la app **reintenta**).
+Respuesta (Pi → app, en `ack`): `{"id":"<opid>","stage":"rem","ok":true,"rid":"...","item":{...}}` o `{"ok":false,"error":"<código>","msg":"<texto en catalán>"}`. Códigos: `passat` (fecha ya pasada), `invalid`, `no_trobat`, `conflicte`, `ja_executat`, `agafat`, `no_disponible` (la skill no respondió: la app **reintenta**).
 
 Fiabilidad y conflictos:
 - **Raspberry = fuente de verdad.** La app no muestra un recordatorio como confirmado hasta que vuelve en `history.reminders`; mientras tanto lo muestra como «Pendent de sincronització».
@@ -253,7 +254,7 @@ Fiabilidad y conflictos:
 - **Sin pisarse:** cada recordatorio lleva `rev` (sube con cada cambio). `edit`/`toggle` con `rev` antigua se rechazan con `conflicte` y la app avisa al usuario.
 - Si al recuperar la conexión la fecha ya pasó, la Pi responde `passat` y la app lo muestra en un aviso rojo (no se crea).
 
-Campos nuevos de `history.reminders.items[]`: `rep`, `enabled`, `rev`, `src` (`voice`\|`app`), `series` (id de la serie, en las apariciones realizadas), `start`. Estados: `pending`, `done`, `missed` («No realitzat»); los cancelados no se publican. Bus interno puente↔skill: `iaia.reminders.op` → `iaia.reminders.op.result`.
+Campos nuevos de `history.reminders.items[]`: `rep`, `enabled`, `rev`, `src` (`voice`\|`app`), `series` (id de la serie, en las apariciones realizadas), `start`, `taken_by` y `taken_at` (quién se ocupa de un `unconfirmed`). Además `history.reminders.take: true` indica que la skill admite `take`; sin él la app no muestra el botón (compatible hacia atrás). Estados: `pending`, `done`, `missed` («No realitzat»); los cancelados no se publican. Bus interno puente↔skill: `iaia.reminders.op` → `iaia.reminders.op.result`.
 
 Comportamiento en la Pi (skill `ovos-skill-iaia-recordatoris`, un solo sistema): al llegar la hora suena el aviso, habla en catalán, avisa a la app y marca como realizado; un recurrente crea un registro «done» de esa aparición y salta a la siguiente (hora de pared de Madrid, también tras los cambios de horario de verano/invierno). Un puntual vencido más de 5 min (Pi apagada) **no suena**: queda `missed`; un recurrente salta a su próxima aparición sin reproducir las pasadas.
 
