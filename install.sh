@@ -163,6 +163,12 @@ if [ -f "$CONF" ]; then
   warn "Ya existe una configuración ($CONF) con el código ${CODE:-desconocido}."
   if yesno "¿Conservarla y no preguntar de nuevo?" s; then KEEP=1; else KEEP=""; backup "$CONF"; fi
 else KEEP=""; fi
+# Without it the app gets no shared history nor reminders (and so no alerts). Off unless the family says yes.
+ask_history() {
+  echo "  La app muestra los mensajes, los recordatorios y los avisos sin confirmar solo si el puente publica el historial."
+  echo "  Las conversaciones quedan retenidas en el broker: solo deben poder leerlas las cuentas de la familia."
+  if yesno "¿Publicar el historial para la app?" n; then HISTORY=true; else HISTORY=false; fi
+}
 if [ -z "$KEEP" ]; then
   echo "  Necesitas un broker MQTT con TLS (HiveMQ Cloud, EMQX Cloud o Mosquitto propio)."
   ask "Servidor del broker (host, sin https://)" "${IAIA_HOST:-}"; HOST="$REPLY"; [ -n "$HOST" ] || die "El servidor es obligatorio."
@@ -184,16 +190,26 @@ PYEOF
   fi
   ask "Código del dispositivo (Intro para aceptar)" "$CODE"; CODE="$REPLY"
   [[ "$CODE" =~ ^IAIA-[A-Z0-9]{4}-[A-Z0-9]{4}$ ]] || die "El código debe tener el formato IAIA-XXXX-XXXX (letras mayúsculas y números)."
+  ask_history
   ( umask 077
-    H="$HOST" P="$PORT" T="$TLS" U="$USER_" W="$PASS" X="$PREFIX" D="$CODE" "$PY" - >"$CONF" <<'PYEOF'
+    H="$HOST" P="$PORT" T="$TLS" U="$USER_" W="$PASS" X="$PREFIX" D="$CODE" Y="$HISTORY" "$PY" - >"$CONF" <<'PYEOF'
 import json, os
 print(json.dumps({"host": os.environ["H"], "port": int(os.environ["P"]), "tls": os.environ["T"] == "true",
                   "username": os.environ["U"], "password": os.environ["W"],
-                  "device_id": os.environ["D"], "prefix": os.environ["X"]}, indent=2))
+                  "device_id": os.environ["D"], "prefix": os.environ["X"],
+                  "history_publish": os.environ["Y"] == "true"}, indent=2))
 PYEOF
   )
   chmod 600 "$CONF"
   "$PY" -c "import json,sys;json.load(open(sys.argv[1]))" "$CONF" && ok "Configuración guardada en $CONF (permisos 600)" || die "La configuración no es un JSON válido."
+fi
+# A kept configuration from before this question gets it now
+if [ -n "$KEEP" ] && ! "$PY" -c "import json,sys;sys.exit('history_publish' not in json.load(open(sys.argv[1])))" "$CONF"; then
+  ask_history
+  backup "$CONF"
+  Y="$HISTORY" "$PY" -c "import json,os,sys;p=sys.argv[1];c=json.load(open(p));c['history_publish']=os.environ['Y']=='true';open(p,'w').write(json.dumps(c,indent=2))" "$CONF"
+  chmod 600 "$CONF"
+  ok "Historial para la app: $HISTORY"
 fi
 HOST="$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1]))['host'])" "$CONF")"
 PORT="$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1]))['port'])" "$CONF")"

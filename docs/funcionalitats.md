@@ -15,7 +15,7 @@ Si la família té una sola IAIA, l'**Inici** és directament la seva pàgina; s
 3. **Parlar-li:** escriure o dictar, **Truca i escolta**, **Envia la teva veu** o «Només que ho digui».
 4. **Missatges**, **Recordatoris** i, plegat, **Gestió** (estat del sistema, comprovació, volum, nom i eliminar).
 
-L'avís necessita que el pont publiqui l'historial (`history_publish`). El botó **Ja me n'ocupo** només apareix si la Raspberry ho permet; de moment només funciona a la demostració.
+L'avís necessita que el pont publiqui l'historial (`history_publish`). Amb **Ja me n'ocupo** tota la família veu qui se n'ocupa (guanya el primer). El botó només apareix si el pont i la skill de recordatoris de la Raspberry estan actualitzats.
 
 ## Enviar un text
 
