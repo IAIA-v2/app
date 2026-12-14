@@ -2,9 +2,9 @@
 
 Descripció detallada del que fa cada part. El protocol exacte dels missatges és a [protocol-mqtt.md](protocol-mqtt.md).
 
-## Estat actiu / inactiu
+## Estat activa / inactiva
 
-El pont publica un batec cada 30 s a `iaia/<id>/status` (retingut). Si cau, el broker publica `online:false` (Last Will). L'app marca «Inactiva» també si passen més de 90 s sense senyal.
+El pont publica un batec cada 30 s a `iaia/<id>/status` (retingut). Si cau, el broker publica `online:false` (Last Will). L'app marca «Inactiva» també si passen més de 90 s sense senyal. Si és el mòbil el que no té connexió amb el servidor, es diu explícitament («El teu mòbil no està connectat») i la IAIA surt com a «Sense dades». Si el reconeixement de veu falla, surt «No pot escoltar».
 
 ## Enviar un text
 
@@ -29,9 +29,9 @@ Tria «Prova la demostració» → **Afegeix** → «Amb el codi» → «Fes ser
 
 Settings → Pages → *Deploy from a branch* → `main` / (root). Quedarà a `https://<USUARI>.github.io/<REPO>/` (HTTPS és requisit de PWA i d'MQTT segur). Instal·lació: iPhone → Compartir → «Afegeix a la pantalla d'inici»; Android → «Instal·la l'app». **Mai no es pugen credencials**: s'escriuen a Configuració i només queden al mòbil.
 
-## Ping / pong
+## Comprova que respon (ping / pong)
 
-El botó **Ping** de la fitxa envia `{"type":"ping"}` i espera a `ack` la resposta `{"stage":"pong","ok":true,"bus":true}`. Mesura el temps d'anada i tornada, no fa parlar la IAIA i dona error si no hi ha pong en 8 s. `bus:false` vol dir que el pont és viu però no arriba a OVOS.
+El botó **Comprova-ho** de la fitxa envia `{"type":"ping"}` i espera a `ack` la resposta `{"stage":"pong","ok":true,"bus":true}`. Mesura el temps d'anada i tornada, no fa parlar la IAIA i dona error si no hi ha pong en 8 s. `bus:false` vol dir que el pont és viu però no arriba a OVOS.
 
 ## Trucada: dir, escoltar i rebre la resposta
 
