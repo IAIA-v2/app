@@ -1,6 +1,6 @@
 /* Service worker: caches the app "shell" so it opens instantly and without network.
    Device state is NEVER cached: it always arrives live over MQTT. */
-const CACHE = 'iaia-remoto-v21';
+const CACHE = 'iaia-remoto-v22';
 const SHELL = ['./', 'index.html', 'theme.css', 'app.css', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
   'so/defecte.wav', 'so/campana.wav', 'so/suau.wav', 'so/digital.wav', 'so/melodia.wav', 'so/alerta.wav'];

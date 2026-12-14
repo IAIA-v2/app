@@ -12,6 +12,7 @@ try:
     b = p.chromium.launch(executable_path=exe)
     for name, vp in (("mobil", (375, 740)), ("pc", (1280, 800))):
         pg = b.new_page(viewport={"width": vp[0], "height": vp[1]}); errs = []; pg.on("pageerror", lambda e: errs.append(str(e)))
+        pg.add_init_script("localStorage.setItem('iaia.settings', JSON.stringify({mode:'demo'}))")
         pg.goto("http://localhost:18431/index.html"); time.sleep(1)
         items=[{"id":"a","when":"2030-01-01T10:00:00+01:00","reason":"Pastilla","state":"pending","rep":{"freq":"once"},"enabled":True,"rev":1,"prio":"molt"},{"id":"f","when":"2026-12-02T08:00:00+01:00","reason":"Cap","state":"done","prio":"no","attempts":1},
           {"id":"b","when":"2026-12-01T10:00:00+01:00","reason":"Aigua","state":"awaiting","prio":"important","attempts":2},

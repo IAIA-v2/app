@@ -164,6 +164,9 @@ textarea{min-height:112px;resize:vertical}
   background:var(--m-inverse-surface);color:var(--m-inverse-on-surface);padding:14px 16px;border-radius:var(--r-xs);font:400 14px/20px var(--font);
   box-shadow:var(--el3);transition:opacity .2s var(--ease),transform .25s var(--ease);max-width:min(88vw,520px);text-align:left}
 #toast.show{opacity:1;transform:translate(-50%,0)}
+#toast.sticky.show{pointer-events:auto;display:flex;gap:12px;align-items:center;width:max-content}
+#toast button{flex:none;width:48px;height:48px;margin:-12px -12px -12px 0;border:0;border-radius:50%;background:none;color:inherit;font-size:22px;cursor:pointer}
+.demobar{background:var(--m-tertiary-container);color:var(--m-on-tertiary-container);border-radius:var(--r-s);padding:10px 14px;margin-bottom:12px;font-size:14px;line-height:20px}
 
 .reply{margin-top:8px;padding:10px 14px;border-radius:18px 18px 18px 4px;background:var(--m-secondary-container);color:var(--m-on-secondary-container);font-size:14px;line-height:20px;max-width:100%}
 
@@ -239,8 +242,9 @@ textarea{min-height:112px;resize:vertical}
 .bdg{font:500 12px/16px var(--font);padding:2px 10px;border-radius:99px;background:var(--m-secondary-container);color:var(--m-on-secondary-container)}
 .bdg.sync{background:var(--m-tertiary-container);color:var(--m-on-tertiary-container)}
 .failrow{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:4px 0}
-.modal{position:fixed;inset:0;background:color-mix(in srgb,#000 45%,transparent);display:grid;place-items:center;padding:20px;z-index:20}
-.dlg{background:var(--m-surface-container-high);color:var(--m-on-surface);border-radius:var(--r-xl);padding:24px;max-width:420px;width:100%;box-shadow:var(--el3)}
+.dlg{background:var(--m-surface-container-high);color:var(--m-on-surface);border:0;border-radius:var(--r-xl);padding:0;max-width:420px;width:calc(100% - 40px);box-shadow:var(--el3)}
+.dlg::backdrop{background:color-mix(in srgb,#000 45%,transparent)}
+.dlgin{padding:24px}
 .dlg h3{margin:0 0 10px;font:400 22px/28px var(--font)}.dlg p{color:var(--m-on-surface-variant);margin-bottom:18px}
 .dlgbtns{display:flex;flex-direction:column;gap:10px}
 @media (max-width:380px){.two{grid-template-columns:1fr}}

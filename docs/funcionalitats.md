@@ -21,7 +21,9 @@ El **codi de sèrie** és el camí universal; el Bluetooth és un extra a Androi
 
 ## Mode demostració
 
-Obre l'app → **Afegeix** → «Amb el codi» → «Fes servir el codi de prova». Envia «Hello World»: en demo el llegeix la veu del mòbil. **Configuració → Simulador** apaga la IAIA simulada i es veu l'estat gris «Inactiva».
+El primer cop que s'obre, l'app demana si es vol **connectar una IAIA real** o **provar la demostració**. A la demostració, una franja avisa a totes les pantalles que res no arriba a cap IAIA i les respostes són inventades.
+
+Tria «Prova la demostració» → **Afegeix** → «Amb el codi» → «Fes servir el codi de prova». Escriu un missatge: en demo el llegeix la veu del mòbil. **Configuració → Simulador** apaga la IAIA simulada i es veu l'estat gris «Inactiva».
 
 ## Publicar a GitHub Pages
 
