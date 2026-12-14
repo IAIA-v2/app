@@ -81,7 +81,10 @@ const S = {
   audq: store.load('audq', {}),                       // {id: [voice messages pending to send to IAIA]} (the audios are in IndexedDB)
   remui: null,                                        // open reminder form (not stored)
   draft: store.load('draft', {}),                     // {id: text typed and not yet sent}
-  busy: {},                                           // {id: {ask, stage, stop}} the send or call in progress (one per IAIA)
+  busy: {},                                           // {id: {ask, stage, text, stop}} the send or call in progress (one per IAIA)
+  result: {},                                         // {id: {state, text, reply, err, sim}} outcome of the last call, until closed
+  seen: store.load('seen', {}),                       // {id: ts} when this phone last looked at each IAIA
+  since: {}, at: '', then: '', mgmt: false,           // "new" threshold per IAIA, page being looked at, pending action, "Gestió" open
   status: {},                                         // {id: {online, ts}}
   pings: {},                                          // {id: [{t, ms, ok, bus, ver, err}]} (memory only)
   conn: { kind: 'demo', msg: '' },
@@ -103,6 +106,66 @@ const saveDraft = (id, text) => { if (text) S.draft[id] = text; else delete S.dr
 const isDemo = () => S.settings.mode !== 'mqtt';
 // Sends and calls that were in progress when the app was closed are no longer being watched.
 Object.values(S.logs).forEach(l => l.forEach(e => { if (['sending', 'sent', 'delivered', 'spoken', 'listening'].includes(e.state)) e.state = 'stopped'; }));
+
+const visible = () => S.devices.filter(d => isDemo() || d.id !== DEMO_CODE);
+// The IAIA whose person page is on screen: #d-<id>, or the home itself when the family has only one
+function pageId() {
+  const h = hash();
+  if (h.startsWith('d-')) return dev(h.slice(2)) ? h.slice(2) : '';
+  return h === 'inicio' && S.settings.mode && visible().length === 1 ? visible()[0].id : '';
+}
+const cur = () => /^[sr]-/.test(hash()) ? hash().slice(2) : pageId();
+function markSeen(id) { if (!document.hidden) { S.seen[id] = Date.now(); store.save('seen', S.seen); } }
+
+/* ---------- what the family must not miss ---------- */
+const ALERT_TTL_MS = 48 * 3600000;
+// Reminders nobody confirmed. They come from the shared list and, if it is not published, from the live notice.
+function alertsFor(id) {
+  const now = Date.now(), today = new Date().toDateString(), items = (S.rem[id] || {}).items || [], q = (S.remq[id] || []).filter(o => o.op === 'take');
+  const out = items.filter(i => i.state === 'unconfirmed' && i.prio !== 'no' && now - Date.parse(i.when) < ALERT_TTL_MS)
+    .map(i => ({ rid: i.id, rev: i.rev, reason: i.reason || '', t: Date.parse(i.when), takenBy: i.taken_by || '', takenAt: Date.parse(i.taken_at) || 0, pending: q.some(o => o.rid === i.id) }));
+  (S.logs[id] || []).forEach(l => {
+    if (l.cat === 'reminder' && String(l.mid).startsWith('rcu-') && now - l.t < ALERT_TTL_MS && (isDemo() || !l.sim) && !items.some(i => 'rcu-' + i.id === l.mid)) out.push({ rid: '', reason: '', text: l.text, t: l.t });
+  });
+  return out.filter(a => !a.takenBy || new Date(a.takenAt || a.t).toDateString() === today).sort((a, b) => b.t - a.t);
+}
+const iso = t => new Date(t).toISOString();
+const isMe = n => !!n && n === (S.settings.name || '').trim();
+function alertsHtml(id) {
+  return alertsFor(id).map(a => {
+    const what = a.reason ? `«${esc(a.reason)}»` : a.text ? esc(a.text) : 'Recordatori';
+    if (a.takenBy || a.pending) {
+      const who = a.pending || isMe(a.takenBy) ? 'Te n’ocupes tu' : esc(a.takenBy) + ' se n’ocupa';
+      return `<p class="alert done">✓ <b>${who}</b> · ${what}${a.pending ? ' · Pendent de sincronització' : ''}</p>`;
+    }
+    const msg = a.reason ? `Hola! Has pogut fer això: ${a.reason}?` : 'Hola! Com estàs?';
+    return `<div class="alert"><div class="atitle">⚠ Sense confirmació · ${esc(dtCa(iso(a.t)))}</div><div>${what}</div>
+      <div class="abtns">${a.rid && (S.rem[id] || {}).take ? `<button class="btn small" type="button" data-act="take" data-id="${esc(id)}" data-rid="${esc(a.rid)}">Ja me n’ocupo</button>` : ''}<button class="btn small ghost" type="button" data-act="askabout" data-id="${esc(id)}" data-text="${esc(msg.slice(0, 300))}">Truca-li</button></div></div>`;
+  }).join('');
+}
+// What came from the IAIA side: the person's own messages and their answers to calls (newest first)
+const incoming = id => timeline(id).filter(m => m.state === 'incoming' || (m.aud && m.aud.dir === 'out') || m.reply);
+const whenTxt = t => new Date(t).toDateString() === new Date().toDateString() ? hhmm(t) : new Date(t).toLocaleDateString('ca', { day: 'numeric', month: 'short' }) + ' ' + hhmm(t);
+const saidTxt = m => m.reply ? `«${esc(m.reply)}»` : m.aud ? '🎤 Missatge de veu' : `«${esc(m.text)}»`;
+function latestHtml(id) {
+  const m = incoming(id)[0]; if (!m) return '';
+  const isNew = m.t > (S.since[id] ?? Infinity);
+  return `<div class="latest"><div class="lhead">Últim missatge · ${esc(whenTxt(m.t))}${isNew ? ' <span class="bdg new">Nou</span>' : ''}</div><div class="ltext">${saidTxt(m)}</div>${m.sim ? '<div class="t">Inventat (demostració)</div>' : ''}${m.aud ? vpHtml(m.mid, m.aud.dur) : ''}</div>`;
+}
+// The call takes the place of the buttons: progress while it lasts, then the answer until it is closed
+function callHtml(id) {
+  const job = S.busy[id], r = S.result[id], b = (act, label, cls) => `<button class="btn ${cls || ''}" type="button" data-act="${act}">${label}</button>`;
+  if (job) {
+    const at = { sending: 0, sent: 1, delivered: 1, spoken: 2, said: 2, listening: 2 }[job.stage] || 0;
+    const steps = job.ask ? ['Enviat', 'Dit', 'Escoltant', 'Ha respost'] : ['Enviat', 'Dit'];
+    return `<div class="callbox"><div class="ctitle">${job.ask ? 'Trucant' : 'Enviant'}: «${esc(job.text)}»</div><ol class="stages">${steps.map((t, i) => `<li class="${i < at ? 'done' : i === at ? 'now' : ''}"${i === at ? ' aria-current="step"' : ''}>${t}</li>`).join('')}</ol>${b('stopwait', 'Deixa d’esperar', 'small ghost')}</div>`;
+  }
+  if (!r) return '';
+  if (r.state === 'replied') return `<div class="callbox"><div class="ctitle">Ha respost</div><div class="cbig">«${esc(r.reply)}»</div>${r.sim ? '<div class="t">Resposta inventada (demostració)</div>' : ''}<div class="abtns">${b('answer', 'Respon')}${b('closeresult', 'Tanca', 'ghost')}</div></div>`;
+  const title = r.state === 'noreply' ? 'No ha contestat' : 'No s’ha pogut fer';
+  return `<div class="callbox${r.state === 'failed' ? ' err' : ''}"><div class="ctitle">${title}</div>${r.err ? `<div>${esc(r.err)}</div>` : ''}<div class="abtns">${b('recall', 'Torna-ho a provar')}${b('govoice', 'Envia la teva veu', 'ghost')}${b('closeresult', 'Tanca', 'ghost')}</div></div>`;
+}
+const setHtml = (sel, h) => { const el = $(sel); if (el && el.dataset.h !== h) { el.dataset.h = h; el.innerHTML = h; } };   // repaint only on change: focus stays
 
 /* ---------- DEMO transport ---------- */
 function demoSpeak(text) {
@@ -150,6 +213,13 @@ class Demo {
     cb('said'); demoSpeak(text);
   }
   async audSend(id, e, blob, onProg) { if (!this.isOn(id)) throw new Error('offline'); onProg && onProg([1, 1]); await sleep(600); return { ok: true, state: 'received' }; }
+  async remSend(id, op) {
+    if (!this.isOn(id) || op.op !== 'take') throw new Error('offline');   // the other reminder operations are not simulated
+    await sleep(300);
+    const it = ((S.rem[id] || {}).items || []).find(i => i.id === op.rid);
+    if (it) { it.taken_by = S.settings.name; it.taken_at = new Date().toISOString(); store.save('rem', S.rem); }
+    return { ok: true };
+  }
   async volSend(id, op) {
     if (!this.isOn(id)) throw new Error('offline');
     await sleep(250);
@@ -413,14 +483,15 @@ function installBanner() {
 }
 
 function vHome() {
-  const list = S.devices.filter(d => isDemo() || d.id !== DEMO_CODE);
+  const list = visible(), one = list.length === 1;
+  if (one) return vDev(list[0]);
   const on = list.filter(d => reachable(d.id)).length;
   const cards = list.map(d => {
-    const o = reachable(d.id), st = S.status[d.id];
-    return `<a class="card ${o ? 'on' : ''}" href="#d-${esc(d.id)}">
-      <div class="ico">🗣️</div>
-      <div class="meta"><div class="name">${esc(d.name)}</div><div class="small">${o ? 'Darrera senyal ' + ago(st.ts) : 'Vist ' + ago(st && st.ts)}</div></div>
-      ${pillHtml(d.id)}</a>`;
+    const id = esc(d.id), m = incoming(d.id)[0];
+    if (S.seen[d.id] === undefined) markSeen(d.id);
+    return `<div class="card person"><a class="phead" href="#d-${id}"><span class="name">${esc(d.name)}</span>${pillHtml(d.id)}</a>${alertsHtml(d.id)}
+      ${m ? `<a class="plast" href="#d-${id}">${m.t > (S.seen[d.id] || Infinity) ? '<span class="bdg new">Nou</span> ' : ''}${saidTxt(m)} <span class="t">· ${esc(whenTxt(m.t))}</span></a>` : ''}
+      <div class="abtns"><button class="btn small" type="button" data-act="gocall" data-id="${id}">📞 Truca</button><button class="btn small ghost" type="button" data-act="govoice" data-id="${id}">🎤 Envia la teva veu</button></div></div>`;
   }).join('');
   const empty = `<div class="empty"><div class="big">🔌</div><h2 style="margin:6px 0">Encara no tens cap IAIA</h2>
     <p>Endolla la IAIA i afegeix-la amb el codi de la seva etiqueta o per Bluetooth.</p>
@@ -486,41 +557,54 @@ function pingHtml(id) {
       ? `<li><div><div>${r.bus ? `Ha contestat en ${(r.ms / 1000).toFixed(1).replace('.', ',')} s` : 'Contesta, però l’assistent de veu no funciona'}</div><div class="t">${hhmm(r.t)}</div></div><span class="st ${r.bus ? 'ok' : 'fail'}">${r.bus ? '✓ Respon' : '! Sense veu'}</span></li>`
       : `<li><div><div>No ha contestat</div><div class="t">${hhmm(r.t)} · ${esc(r.err)}</div></div><span class="st fail">✗ Sense resposta</span></li>`).join('')}</ul>`;
 }
-function statusHtml(d) {
+function statusHtml(d) { return pillHtml(d.id); }
+function statusLine(d) {
   const o = reachable(d.id), st = S.status[d.id];
-  const line = phoneOff() ? '' : !o ? 'Vist ' + ago(st && st.ts) : canHear(d.id) ? 'Senyal ' + ago(st.ts) : 'Ara no rebràs respostes';
-  return `${pillHtml(d.id)}<div class="small sub" style="text-align:right;margin-top:6px">${line}</div>`;
+  return phoneOff() ? '' : !o ? 'Vist ' + ago(st && st.ts) : canHear(d.id) ? 'Senyal ' + ago(st.ts) : 'Ara no rebràs respostes';
+}
+function mgmtTitle(id) {
+  const L = sysLevels(S.sys[id]), bad = L ? Object.keys(L).filter(k => L[k] !== 'ok') : [];
+  return 'Gestió' + (bad.length ? ` <span class="lv-${worst(Object.values(L))} mwarn">⚠ ${esc(causeOf(bad[0]))}</span>` : '');
 }
 function vDev(d) {
-  const o = reachable(d.id);
-  return `<a class="back" href="#inicio">‹ Les meves IAIA</a>
+  const many = visible().length > 1;
+  if (S.seen[d.id] === undefined) markSeen(d.id);
+  return `${many ? '<a class="back" href="#inicio">‹ Les meves IAIA</a>' : ''}
+    <header class="top"><div><h1 id="dname">${esc(d.name)}</h1><p class="sub" id="dline">${statusLine(d)}</p></div><div id="dst">${statusHtml(d)}</div></header>
+    ${hash() === 'inicio' ? installBanner() : ''}
     <div class="devgrid"><div class="col">
-    <div class="panel hero"><div><div class="name" id="dname">${esc(d.name)}</div><div class="sub">${esc(d.id)}</div></div><div id="dst">${statusHtml(d)}</div></div>
-    <div class="tiles" id="tiles">${tilesHtml(d.id)}</div>
-    <div class="panel"><div class="row"><div><div style="font-weight:600">Comprova que la IAIA respon</div><div class="hint" style="margin:2px 0 0">Li enviem un senyal i mirem si contesta. No diu res en veu alta.</div></div>
-      <button class="btn small ghost" id="ping" data-act="ping">Comprova-ho</button></div>
-      <div id="pingres">${pingHtml(d.id)}</div></div>
-    <div class="panel"><label for="msg" style="margin-top:0">Missatge perquè ho digui en veu alta</label>
-      <div class="msgbox"><textarea id="msg" maxlength="300" placeholder="Escriu el missatge…">${esc(S.draft[d.id] || '')}</textarea>
-        <button class="mic vm" id="vmic" data-act="vmtoggle" type="button" aria-label="Grava un missatge de veu per a la IAIA" title="Grava un missatge de veu per a la IAIA"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
-        <button class="mic" id="mic" data-act="vtoggle" type="button" aria-label="Dicta el missatge amb la veu" title="Dicta el missatge amb la veu"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button></div>
+    <div id="alerts">${alertsHtml(d.id)}</div>
+    <div id="latest">${latestHtml(d.id)}</div>
+    <div class="panel compose"><div class="row"><label for="msg" style="margin:0 0 0 4px">Què li vols dir?</label>
+        <button class="mic" id="mic" data-act="vtoggle" type="button" aria-label="Dicta el missatge amb la veu"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Dicta</button></div>
+      <div class="msgbox"><textarea id="msg" maxlength="300" rows="2" placeholder="Escriu el missatge…">${esc(S.draft[d.id] || '')}</textarea></div>
       <div class="vbar" id="vbar" hidden aria-live="polite"></div>
+      <div id="callbtns">
+        <button class="btn block" id="call" data-act="call" disabled>📞 Truca i escolta</button>
+        <button class="btn block ghost" id="vmic" data-act="vmtoggle" type="button">🎤 Envia la teva veu</button>
+        <button class="btn block text" id="send" data-act="send" disabled>🔊 Només que ho digui</button>
+      </div>
       <div class="vbar" id="vmbar" hidden aria-live="polite"></div>
-      <div class="row"><span class="hint" style="margin:0">Ho dirà amb la veu de la IAIA, tal com ho escriguis. Millor en català.</span><span class="count" id="cnt">${(S.draft[d.id] || '').length}/300</span></div>
-      <div class="chips">${PRESETS.map(p => `<button class="chip" data-act="preset" data-t="${esc(p)}">${esc(p)}</button>`).join('')}</div>
-      <button class="btn block" id="call" data-act="call" disabled>📞 Truca i espera resposta</button>
-      <button class="btn block ghost" id="send" data-act="send" style="margin-top:8px" disabled>🔊 Només que ho digui</button>
       <div id="callbar" aria-live="polite"></div>
-      <p class="hint" style="margin-top:8px">«Truca»: la IAIA diu el missatge, escolta la resposta de la persona i te l’envia.</p>
-      <p class="hint">${S.settings.name ? 'Enviaràs com a <b>' + esc(S.settings.name) + '</b>.' : 'Posa el teu nom a <a href="#ajustes">Configuració</a> perquè la teva família sàpiga qui escriu.'}</p>
-      <p class="hint" id="sendhint"></p></div>
+      <p class="hint" id="sendhint"></p>
+      <div class="chips">${PRESETS.map(p => `<button class="chip" data-act="preset" data-t="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+      <div class="row"><span class="hint" style="margin:0">Ho dirà en veu alta, tal com ho escriguis.</span><span class="count" id="cnt">${(S.draft[d.id] || '').length}/300</span></div></div>
     </div><div class="col">
-    <h2 style="margin-top:0">Missatges recents</h2><div id="logfilt">${filtHtml(d.id)}</div><p class="hint" style="margin:0 0 6px">Tots els familiars amb aquesta IAIA veuen els mateixos missatges (últims 30, 7 dies).</p><div class="panel" id="log">${logHtml(d.id)}</div>
-    <h2>Volum d’IAIA</h2><div class="panel" id="volpanel">${volHtml(d.id)}</div>
-    <h2>Aquesta IAIA</h2><div class="panel">
-      <label for="rn" style="margin-top:0">Nom</label>
-      <div class="row"><input type="text" id="rn" value="${esc(d.name)}" maxlength="30"><button class="btn small ghost" data-act="rename">Desa</button></div>
-      <div style="margin-top:14px"><button class="btn small danger" data-act="del">Elimina aquesta IAIA</button></div></div>
+    <h2 style="margin-top:0">Missatges</h2><div id="logfilt">${filtHtml(d.id)}</div><p class="hint" style="margin:0 0 6px">Els veu tota la família (últims 30, 7 dies).</p><div class="panel" id="log">${logHtml(d.id)}</div>
+    <div class="tiles" id="remtile">${remTile(d.id)}</div>
+    <details class="mgmt" id="mgmt" ${S.mgmt ? 'open' : ''}><summary id="mgmtsum">${mgmtTitle(d.id)}</summary>
+      <div class="tiles" id="systile">${sysTile(d.id)}</div>
+      <div class="panel"><div class="row"><div><div style="font-weight:600">Comprova que la IAIA respon</div><div class="hint" style="margin:2px 0 0">Li enviem un senyal i mirem si contesta. No diu res en veu alta.</div></div>
+        <button class="btn small ghost" id="ping" data-act="ping">Comprova-ho</button></div>
+        <div id="pingres">${pingHtml(d.id)}</div></div>
+      <h2>Volum d’IAIA</h2><div class="panel" id="volpanel">${volHtml(d.id)}</div>
+      <h2>Aquesta IAIA</h2><div class="panel">
+        <label for="rn" style="margin-top:0">Nom</label>
+        <div class="row"><input type="text" id="rn" value="${esc(d.name)}" maxlength="30"><button class="btn small ghost" data-act="rename">Desa</button></div>
+        <p class="hint">Codi: ${esc(d.id)}</p>
+        <p class="hint">${S.settings.name ? 'Enviaràs com a <b>' + esc(S.settings.name) + '</b>.' : 'Posa el teu nom a <a href="#ajustes">Configuració</a> perquè la teva família sàpiga qui escriu.'}</p>
+        <div style="margin-top:14px"><button class="btn small danger" data-act="del">Elimina aquesta IAIA</button></div></div>
+    </details>
     </div></div>`;
 }
 
@@ -573,8 +657,8 @@ function volSlide(id, val, final) {   // rate limit: at most one command every 4
   if (final) { volTimers[id] = null; return go(); }
   volTimers[id] = setTimeout(go, Math.max(0, 400 - (Date.now() - (vp.last || 0))));
 }
-document.addEventListener('input', e => { if (e.target && e.target.id === 'volr') volSlide(hash().slice(2), +e.target.value, false); });
-document.addEventListener('change', e => { if (e.target && e.target.id === 'volr') volSlide(hash().slice(2), +e.target.value, true); });
+document.addEventListener('input', e => { if (e.target && e.target.id === 'volr') volSlide(cur(), +e.target.value, false); });
+document.addEventListener('change', e => { if (e.target && e.target.id === 'volr') volSlide(cur(), +e.target.value, true); });
 
 /* ---------- System status and Reminders (new sections) ---------- */
 const SVC_NAMES = { 'ovos-messagebus': 'Comunicació interna', 'ovos-skills': 'Trucades i recordatoris', 'ovos-listener': 'Escolta', 'ovos-audio': 'Veu i so', 'ovos-phal': 'Aparells connectats' };
@@ -605,15 +689,17 @@ function dtCa(iso) {   // always in Madrid time, which is IAIA's
 const hhmmCa = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString('ca', Object.assign({ hour: '2-digit', minute: '2-digit' }, MAD)); };
 const dtLocalCa = ls => { const [dp, tp] = ls.split('T'); return dayName(new Date(dp + 'T12:00:00'), dp) + ' · ' + tp; };   // "YYYY-MM-DDTHH:MM", already in Madrid time
 const nowMad = () => new Date().toLocaleString('sv-SE', MAD).replace(' ', 'T').slice(0, 16);   // "YYYY-MM-DDTHH:MM" now in Madrid
-function tilesHtml(id) {
+function sysTile(id) {
   const sy = S.sys[id], L = sysLevels(sy), w = L ? worst(Object.values(L)) : null, fresh = sysFresh(id);
   const bad = L ? Object.keys(L).filter(k => L[k] !== 'ok').sort((a, b) => (L[b] === 'err') - (L[a] === 'err')) : [];
   const what = bad.length ? causeOf(bad[0]) + (bad.length > 1 ? ` i ${bad.length - 1} més` : '') : 'tot correcte';
   const sline = !sy ? 'Encara sense dades' : what.charAt(0).toUpperCase() + what.slice(1) + (fresh ? '' : ' · no actualitzat');
+  return `<a class="card tile" href="#s-${esc(id)}"><div class="ico">🩺</div><div class="meta"><div class="name">Estat del sistema</div><div class="small ${w ? 'lv-' + w : ''}">${w ? LV[w][0] + ' ' : ''}${esc(sline)}</div></div><span class="chev">›</span></a>`;
+}
+function remTile(id) {
   const rm = S.rem[id], pend = rm ? rm.items.filter(i => i.state === 'pending').length : null;
   const rline = rm ? (pend ? `${pend} ${pend === 1 ? 'pendent' : 'pendents'}` : 'Cap pendent') : 'Encara sense dades';
-  return `<a class="card tile" href="#s-${esc(id)}"><div class="ico">🩺</div><div class="meta"><div class="name">Estat del sistema</div><div class="small ${w ? 'lv-' + w : ''}">${w ? LV[w][0] + ' ' : ''}${esc(sline)}</div></div><span class="chev">›</span></a>
-    <a class="card tile" href="#r-${esc(id)}"><div class="ico">📅</div><div class="meta"><div class="name">Recordatoris</div><div class="small">${esc(rline)}</div></div><span class="chev">›</span></a>`;
+  return `<a class="card tile" href="#r-${esc(id)}"><div class="ico">📅</div><div class="meta"><div class="name">Recordatoris</div><div class="small">${esc(rline)}</div></div><span class="chev">›</span></a>`;
 }
 function metricHtml(label, big, sub, lv, pct) {
   return `<div class="metric lv-${lv}"><div class="mh"><span>${label}</span><span class="lvb">${LV[lv][0]} ${LV[lv][1]}</span></div><div class="mv">${big}</div>${pct != null ? `<div class="bar"><i style="width:${Math.min(100, Math.max(2, pct))}%"></i></div>` : ''}<div class="small">${sub}</div></div>`;
@@ -671,6 +757,7 @@ async function remFlush(id) {
       finally { delete remSending[id]; }
       if (!j.ok && j.error === 'no_disponible') break;               // IAIA cannot store it now: it will be retried
       S.remq[id] = (S.remq[id] || []).filter(o => o.id !== op.id);
+      if (!j.ok && op.op === 'take') toast(j.msg || 'No s’ha pogut desar que te n’ocupes.', { sticky: true });
       if (!j.ok) (S.remfail[id] = S.remfail[id] || []).push({ opid: op.id, text: op.label || '', msg: j.msg || 'La IAIA no ha pogut fer el canvi.', code: j.error });
       saveRemq(); refresh();
     }
@@ -758,7 +845,7 @@ function vRem(d) {
   const total = pend.length + adds.length;
   const none = '<p class="hint" style="margin:0">No hi ha recordatoris pendents</p>';
   const stateLbl = i => i.state === 'confirmed' ? '<span class="st ok">✓ Confirmat</span>' : i.state === 'awaiting' ? '<span class="st wait">Pendent de confirmació</span>' : i.state === 'unconfirmed' ? '<span class="st fail">Sense confirmació</span>' : i.state === 'cancelled' ? '<span class="st wait">Cancel·lat</span>' : i.state === 'done' ? '<span class="st ok">✓ Fet</span>' : i.state === 'missed' ? '<span class="st fail">No realitzat</span>' : '<span class="st wait">Acabat</span>';
-  const confInfo = i => (i.attempts ? `Importància: ${prioTxt(i.prio)}${i.prio === 'no' ? '' : ' · Intents: ' + i.attempts}${i.state === 'confirmed' && i.confirmed ? ' · Confirmat a les ' + esc(hhmmCa(i.confirmed)) : ''}` : '');
+  const confInfo = i => (i.attempts ? `Importància: ${prioTxt(i.prio)}${i.prio === 'no' ? '' : ' · Intents: ' + i.attempts}${i.taken_by ? ' · Se n’ocupa: ' + esc(i.taken_by) : ''}${i.state === 'confirmed' && i.confirmed ? ' · Confirmat a les ' + esc(hhmmCa(i.confirmed)) : ''}` : '');
   const doneLi = i => `<li><div><div class="t av">${esc(dtCa(i.when))}</div>${confInfo(i) ? `<div class="t">${confInfo(i)}</div>` : ''}<div>${i.reason ? esc(i.reason.charAt(0).toUpperCase() + i.reason.slice(1)) : '<span class="hint" style="margin:0">Sense motiu</span>'}</div></div>${stateLbl(i)}</li>`;
   return `${back}${head}${failH}${offline}${form}
     <div class="twocol"><div><h2>Pendents <span class="cnt">${total}</span></h2><div class="panel">${total ? `<ul class="log">${addLi}${pend.map(i => remItemHtml(i, d.id, q)).join('')}</ul>` : none}</div></div>
@@ -814,15 +901,17 @@ function vSet() {
       <p class="hint">Es desen només en aquest mòbil. Fes servir un usuari amb permisos limitats als teus temes.</p>
       <div style="margin-top:12px"><button class="btn small" data-act="saveconn">Desa i connecta</button></div></div>`;
   return `<header class="top"><div><h1>Configuració</h1><p class="sub">Versió 0.1 (prototip)</p></div>${connBadge()}</header>
-    <div class="seg"><button data-act="mode" data-m="demo" class="${demo ? 'act' : ''}">Demo</button><button data-act="mode" data-m="mqtt" class="${demo ? '' : 'act'}">Connexió real</button></div>
+    <h2 style="margin-top:0">El teu nom</h2><div class="panel"><label for="myname" style="margin-top:0">Així et veurà la teva família als missatges</label>
+      <div class="row"><input type="text" id="myname" value="${esc(s.name || '')}" maxlength="30" placeholder="Per exemple: Maria" autocomplete="off"><button class="btn small" data-act="savename">Desa</button></div></div>
     <h2>Aparença</h2><div class="panel">
       <div class="seg" role="group" aria-label="Tema">${SCHEMES.map(([v, n]) => `<button data-act="scheme" data-v="${v}" class="${theme.scheme === v ? 'act' : ''}">${n}</button>`).join('')}</div>
       <label>Color del tema</label>
       <div class="swatches" role="group" aria-label="Color del tema">${Object.entries(SEEDS).map(([k, [n, c]]) => `<button class="swatch ${theme.seed === k ? 'act' : ''}" data-act="seed" data-v="${k}" style="background:${c}" aria-label="${n}" aria-pressed="${theme.seed === k}" title="${n}"></button>`).join('')}</div>
     </div>
-    <h2>El teu nom</h2><div class="panel"><label for="myname" style="margin-top:0">Així et veurà la teva família als missatges</label>
-      <div class="row"><input type="text" id="myname" value="${esc(s.name || '')}" maxlength="30" placeholder="Per exemple: Maria" autocomplete="off"><button class="btn small" data-act="savename">Desa</button></div></div>
-    ${real}${sim}
+    <details class="mgmt" ${!demo && (!s.url || phoneOff()) ? 'open' : ''}><summary>Avançat: connexió</summary>
+      <div class="seg" role="group" aria-label="Mode"><button data-act="mode" data-m="demo" class="${demo ? 'act' : ''}">Demostració</button><button data-act="mode" data-m="mqtt" class="${demo ? '' : 'act'}">Connexió real</button></div>
+      <div style="margin-top:14px">${real}${sim}</div>
+    </details>
     <h2>Dades</h2><div class="panel"><button class="btn small danger" data-act="reset">Esborra-ho tot en aquest mòbil</button></div>`;
 }
 
@@ -833,6 +922,9 @@ function render(keep) {
   voiceAbort(); vmAbort();
   const h = hash(); let html;
   if (!S.settings.mode) { app.innerHTML = vWelcome(); return; }
+  const id = pageId();
+  if (id && S.at !== id) { S.since[id] = S.seen[id] ?? Date.now(); markSeen(id); }   // arriving: what came since last time is "new"
+  S.at = id;
   if (h === 'nuevo') html = vAdd();
   else if (h === 'ajustes') html = vSet();
   else if (h.startsWith('d-') && dev(h.slice(2))) html = vDev(dev(h.slice(2)));
@@ -842,21 +934,21 @@ function render(keep) {
   app.innerHTML = demoBar() + '<div id="connbar" aria-live="polite"></div>' + html + tabbar(h);
   syncConn();
   syncSend();
-  if (h.startsWith('d-') && dev(h.slice(2))) audWarm(h.slice(2)).then(audPaint);
+  if (id) audWarm(id).then(() => { audPaint(); });
+  const then = S.then; S.then = '';
+  if (then === 'voice' && id) vmStart();
+  if (then && id) { const el = $(then === 'voice' ? '#vmbar' : '#msg'); if (el) { if (then === 'call') el.focus({ preventScroll: true }); (el.closest('.compose') || el).scrollIntoView({ block: 'start' }); } }
   if (!keep) window.scrollTo(0, 0);
 }
 // Call/send buttons, their hint and the progress box follow one rule in one place
 function syncSend() {
-  const id = hash().slice(2); if (!hash().startsWith('d-') || !$('#call')) return;
+  const id = pageId(); if (!id || !$('#call')) return;
   const o = reachable(id), job = S.busy[id], empty = !$('#msg').value.trim();
   const talking = voice.st === 'rec' || voice.st === 'proc';
   ['#call', '#send'].forEach(q => { $(q).disabled = !o || !!job || empty || talking; });
   $('#sendhint').textContent = !o ? offReason() + ': ara no es pot enviar.' : !canHear(id) ? 'La IAIA pot dir el missatge, però ara no pot escoltar la resposta.' : empty && !job ? 'Escriu un missatge per poder-lo enviar.' : '';
-  const bar = $('#callbar');
-  const what = job ? ({ sending: 'Enviant…', sent: 'Enviat. Esperant la IAIA…', delivered: 'La IAIA ho ha rebut.', spoken: 'La IAIA ho ha dit.', listening: 'La IAIA escolta la resposta…', said: 'La IAIA ho ha dit.' }[job.stage] || 'Enviant…') : '';
-  if (bar.dataset.what === what) return;   // only repaint on change, so the button keeps the focus
-  bar.dataset.what = what;
-  bar.innerHTML = job ? `<div class="vbar"><div class="vtxt"><b>${job.ask ? 'Trucant' : 'Enviant'}:</b> ${what}</div><div class="vact"><button class="btn small ghost" type="button" data-act="stopwait">Deixa d’esperar</button></div></div>` : '';
+  $('#callbtns').hidden = !!(job || S.result[id]);
+  setHtml('#callbar', callHtml(id));
 }
 function refresh() {   // live updates without touching what the user is typing
   if (!S.settings.mode) return;
@@ -864,14 +956,21 @@ function refresh() {   // live updates without touching what the user is typing
   const h = hash();
   if (h === 'nuevo') { const b = $('.top .badge'); if (b) b.outerHTML = connBadge(); return; }
   if (h === 'ajustes') { const b = $('.top .badge'); if (b) b.outerHTML = connBadge(); return; }
-  if (h.startsWith('d-') && dev(h.slice(2))) {
-    const d = dev(h.slice(2)), o = isOnline(d.id);
+  const pid = pageId();
+  if (pid) {
+    const d = dev(pid);
+    markSeen(pid);
     const st = $('#dst'); if (st) st.innerHTML = statusHtml(d);
-    const lf = $('#logfilt'); if (lf) lf.innerHTML = filtHtml(d.id);
-    const lg = $('#log'); if (lg) lg.innerHTML = logHtml(d.id);
-    const vp = $('#volpanel'); if (vp && !(S.volp[d.id] && S.volp[d.id].drag)) vp.innerHTML = volHtml(d.id);
-    const pr = $('#pingres'); if (pr) pr.innerHTML = pingHtml(d.id);
-    const tl = $('#tiles'); if (tl) tl.innerHTML = tilesHtml(d.id);
+    const dl = $('#dline'); if (dl) dl.textContent = statusLine(d);
+    setHtml('#alerts', alertsHtml(pid));
+    setHtml('#latest', latestHtml(pid));
+    const lf = $('#logfilt'); if (lf) lf.innerHTML = filtHtml(pid);
+    const lg = $('#log'); if (lg) lg.innerHTML = logHtml(pid);
+    const vp = $('#volpanel'); if (vp && !(S.volp[pid] && S.volp[pid].drag)) vp.innerHTML = volHtml(pid);
+    const pr = $('#pingres'); if (pr) pr.innerHTML = pingHtml(pid);
+    setHtml('#remtile', remTile(pid));
+    setHtml('#systile', sysTile(pid));
+    setHtml('#mgmtsum', mgmtTitle(pid));
     syncSend();
     return;
   }
@@ -1009,30 +1108,32 @@ function voiceStop() {
 
 /* ---------- actions ---------- */
 function addLog(id, e) { if (isDemo()) e.sim = true; (S.logs[id] = S.logs[id] || []).unshift(e); S.logs[id] = S.logs[id].slice(0, 30); saveLogs(); }
-function setMsg(text) { const ta = $('#msg'); if (!ta) return; ta.value = text; $('#cnt').textContent = text.length + '/300'; saveDraft(hash().slice(2), text); syncSend(); }
+function setMsg(text) { const ta = $('#msg'); if (!ta) return; ta.value = text; $('#cnt').textContent = text.length + '/300'; saveDraft(cur(), text); syncSend(); }
 async function doSend(id, ask) {
   const text = $('#msg').value.trim();
   if (S.busy[id]) return toast('Espera que acabi l’enviament anterior.');
   if (!text) return toast('Escriu primer un missatge.');
   const e = { mid: uid(), text, t: Date.now(), state: 'sending', ask: !!ask, from: S.settings.name || '' };
-  const job = S.busy[id] = { ask: !!ask, stage: 'sending' };
+  const job = S.busy[id] = { ask: !!ask, stage: 'sending', text }; delete S.result[id];
   const stopped = new Promise((_, rej) => { job.stop = () => rej(Object.assign(new Error('stopped'), { stopped: true })); });
   const step = st => { if (S.busy[id] !== job) return; job.stage = e.state = st; saveLogs(); refresh(); };
   addLog(id, e); refresh();
   try {
     if (ask) {
       const r = await Promise.race([S.tr.ask(id, text, step, e.mid), stopped]);
-      if (r.text) { e.state = 'replied'; e.reply = r.text; toast((e.sim ? 'Resposta inventada: ' : 'Ha respost: ') + r.text.slice(0, 200), { sticky: true }); }
-      else { e.state = 'noreply'; toast('La persona no ha respost.', { sticky: true }); }
+      if (r.text) { e.state = 'replied'; e.reply = r.text; } else e.state = 'noreply';
+      S.result[id] = { state: e.state, text, reply: r.text, sim: e.sim };
+      if (pageId() === id) S.since[id] = Date.now();   // watched live: not "new"
+      else toast(r.text ? (e.sim ? 'Resposta inventada: ' : 'Ha respost: ') + r.text.slice(0, 200) : 'La persona no ha respost.', { sticky: true });
     } else {
       await Promise.race([S.tr.send(id, text, step, e.mid), stopped]);
       e.state = 'said'; toast(e.sim ? 'Enviament simulat ✓' : 'La IAIA ha parlat ✓');
     }
     if ((S.draft[id] || '').trim() === text) saveDraft(id, '');   // sent: empty the box unless something new was typed
-    const ta = hash() === 'd-' + id ? $('#msg') : null; if (ta && ta.value.trim() === text) setMsg('');
+    const ta = pageId() === id ? $('#msg') : null; if (ta && ta.value.trim() === text) setMsg('');
   } catch (err) {
     if (err.stopped) { e.state = 'stopped'; toast('Has deixat d’esperar. La IAIA pot dir el missatge igualment.'); }
-    else { e.state = 'failed'; e.err = err.message; toast(err.message, { sticky: true }); }
+    else { e.state = 'failed'; e.err = err.message; if (ask) S.result[id] = { state: 'failed', text, err: err.message }; if (!ask || pageId() !== id) toast(err.message, { sticky: true }); }
   }
   delete S.busy[id]; saveLogs(); refresh();
 }
@@ -1049,18 +1150,39 @@ function finishPair(id) {
   S.add.code = id; S.add.step = 3; S.add.busy = false; S.add.err = '';
   render();
 }
+// Made-up content so the demo can show an alert and a message (always under the demo banner)
+function demoSeed(id) {
+  S.rem[id] = { upd: Math.floor(Date.now() / 1000), take: true, items: [{ id: 'demo-1', when: iso(Date.now() - 3600000), reason: 'Prendre la pastilla', state: 'unconfirmed', prio: 'molt', rep: { freq: 'once' }, enabled: true, rev: 1, attempts: 5 }] };
+  store.save('rem', S.rem);
+  addLog(id, { mid: uid(), text: 'Demà vine a dinar, que faré sopa.', t: Date.now() - 600000, state: 'incoming', source: 'iaia_voluntary' });
+  S.seen[id] = Date.now() - 3600000; store.save('seen', S.seen);
+}
 const actions = {
   remnew() { S.remui = { mode: 'new', f: formFrom(null), err: '' }; render(true); setTimeout(() => { const e = $('#rf-reason'); if (e) e.focus(); }, 50); },
-  remedit(el) { const id = hash().slice(2), it = ((S.rem[id] || {}).items || []).find(i => i.id === el.dataset.rid); if (!it) return; S.remui = { mode: 'edit', rid: it.id, rev: it.rev, f: formFrom(it), err: '' }; render(true); },
+  remedit(el) { const id = cur(), it = ((S.rem[id] || {}).items || []).find(i => i.id === el.dataset.rid); if (!it) return; S.remui = { mode: 'edit', rid: it.id, rev: it.rev, f: formFrom(it), err: '' }; render(true); },
   sopreview() { const e = $('#rf-snd'); soPlay(e ? e.value : 'defecte'); },
   remformno() { S.remui = null; render(true); },
+  take(el) {
+    const id = el.dataset.id, a = alertsFor(id).find(x => x.rid === el.dataset.rid); if (!a) return;
+    if (!S.settings.name) { toast('Primer posa el teu nom, perquè la família sàpiga qui se n’ocupa.', { sticky: true }); location.hash = 'ajustes'; return; }
+    remEnqueue(id, { op: 'take', rid: a.rid, rev: a.rev }, a.reason || 'Recordatori');
+  },
+  askabout(el) {
+    const id = el.dataset.id;
+    if (pageId() !== id) { if (!S.draft[id]) saveDraft(id, el.dataset.text); S.then = 'call'; location.hash = 'd-' + id; return; }   // from the list
+    delete S.result[id]; if (!$('#msg').value.trim()) setMsg(el.dataset.text); else syncSend(); const t = $('#msg'); t.focus({ preventScroll: true }); t.closest('.compose').scrollIntoView({ block: 'start' }); },
+  gocall(el) { S.then = 'call'; location.hash = 'd-' + el.dataset.id; },
+  govoice(el) { if (el.dataset.id) { S.then = 'voice'; location.hash = 'd-' + el.dataset.id; return; } delete S.result[cur()]; syncSend(); vmStart(); },
+  answer() { delete S.result[cur()]; setMsg(''); $('#msg').focus(); },
+  closeresult() { delete S.result[cur()]; syncSend(); $('#msg').focus({ preventScroll: true }); },
+  recall() { const id = cur(), r = S.result[id]; if (!r) return; delete S.result[id]; setMsg(r.text); doSend(id, true); },
   reconnect() { stopAllWaits(); useTransport(); },
-  stopwait() { const j = S.busy[hash().slice(2)]; if (j) j.stop(); },
+  stopwait() { const j = S.busy[cur()]; if (j) j.stop(); },
   choose(el) { S.settings.mode = el.dataset.m; store.save('settings', S.settings); useTransport(); location.hash = el.dataset.m === 'mqtt' ? 'ajustes' : 'inicio'; render(); },
   rday(el) { const f = S.remui.f, d = +el.dataset.d; f.days = f.days.includes(d) ? f.days.filter(x => x !== d) : f.days.concat(d); render(true); },
   rend(el) { S.remui.f.hasEnd = el.dataset.v === '1'; if (!S.remui.f.hasEnd) S.remui.f.until = ''; render(true); },
   remsave() {
-    const id = hash().slice(2), u = S.remui, f = u.f;
+    const id = cur(), u = S.remui, f = u.f;
     const bad = !f.date ? ['date', 'Escull la data.'] : !f.time ? ['time', 'Escull l’hora.']
       : f.freq === 'once' && (f.date + 'T' + f.time) <= nowMad() ? ['time', 'La data i l’hora ja han passat.']
       : f.freq === 'custom' && !(f.interval >= 1 && f.interval <= 365) ? ['int', 'La repetició ha de ser d’entre 1 i 365.']
@@ -1076,18 +1198,18 @@ const actions = {
     if (u.mode === 'edit') op.rev = u.rev;
     S.remui = null; remEnqueue(id, op, f.reason.trim() || 'Recordatori'); toast(isOnline(id) ? 'Enviant a la IAIA…' : 'Desat al mòbil: s’enviarà quan la IAIA estigui connectada.');
   },
-  remtoggle(el) { const id = hash().slice(2); const it = ((S.rem[id] || {}).items || []).find(i => i.id === el.dataset.rid); remEnqueue(id, { op: 'toggle', rid: el.dataset.rid, enabled: el.checked, rev: it && it.rev }, it && it.reason); },
+  remtoggle(el) { const id = cur(); const it = ((S.rem[id] || {}).items || []).find(i => i.id === el.dataset.rid); remEnqueue(id, { op: 'toggle', rid: el.dataset.rid, enabled: el.checked, rev: it && it.rev }, it && it.reason); },
   async remcancel(el) {
-    const id = hash().slice(2), rid = el.dataset.rid, it = ((S.rem[id] || {}).items || []).find(i => i.id === rid); if (!it) return;
+    const id = cur(), rid = el.dataset.rid, it = ((S.rem[id] || {}).items || []).find(i => i.id === rid); if (!it) return;
     const rec = it.rep && it.rep.freq && it.rep.freq !== 'once', name = it.reason ? `«${it.reason}»` : 'sense motiu';
     const scope = await askDialog('Eliminar el recordatori',
       rec ? `El recordatori ${name} es repeteix (${repText(it.rep)}). Què vols eliminar?` : `Vols eliminar el recordatori ${name} del ${dtCa(it.when)}? Deixarà d’avisar la persona gran.`,
       rec ? [['one', 'Només la propera vegada'], ['all', 'Tota la repetició', 'danger']] : [['all', 'Sí, elimina’l', 'danger']]);
     if (scope) remEnqueue(id, { op: 'cancel', rid, scope }, it.reason);
   },
-  remundo(el) { const id = hash().slice(2); S.remq[id] = (S.remq[id] || []).filter(o => o.rid !== el.dataset.rid || o.id === remSending[id]); saveRemq(); render(true); },
-  remdismiss(el) { const id = hash().slice(2); S.remfail[id] = (S.remfail[id] || []).filter(f => f.opid !== el.dataset.opid); saveRemq(); render(true); },
-  remdiscard(el) { const id = hash().slice(2); S.remq[id] = (S.remq[id] || []).filter(o => o.id !== el.dataset.opid); saveRemq(); render(true); },
+  remundo(el) { const id = cur(); S.remq[id] = (S.remq[id] || []).filter(o => o.rid !== el.dataset.rid || o.id === remSending[id]); saveRemq(); render(true); },
+  remdismiss(el) { const id = cur(); S.remfail[id] = (S.remfail[id] || []).filter(f => f.opid !== el.dataset.opid); saveRemq(); render(true); },
+  remdiscard(el) { const id = cur(); S.remq[id] = (S.remq[id] || []).filter(o => o.id !== el.dataset.opid); saveRemq(); render(true); },
   hideinstall() { store.save('hideInstall', true); render(); },
   async install() { if (deferredInstall) { deferredInstall.prompt(); deferredInstall = null; render(); } },
   preset(el) {   // never overwrites what the user wrote: a preset is added after it
@@ -1096,34 +1218,34 @@ const actions = {
   },
   vtoggle() { voice.st === 'rec' ? voiceStop() : voiceStart(); },
   vmtoggle() { vm.st === 'rec' ? vmStop() : vmStart(); },
-  vmsend() { vmSend(hash().slice(2)); },
+  vmsend() { vmSend(cur()); },
   vmredo() { vmStart(); },
   vmcancel() { vmAbort(); },
-  aplay(el) { audToggle(hash().slice(2), el.dataset.aid); },
-  audretry(el) { const id = hash().slice(2), e = (S.audq[id] || []).find(x => x.id === el.dataset.aid); if (e) { e.st = 'pending'; e.err = ''; setLogState(id, e.id, 'a_pending'); saveAudq(); refresh(); audFlush(id); } },
-  audiscard(el) { audDiscard(hash().slice(2), el.dataset.aid); },
-  logf(el) { const id = hash().slice(2); S.logf[id] = el.dataset.f; refresh(); },
-  volminus() { volDelta(hash().slice(2), -10); },
-  volplus() { volDelta(hash().slice(2), 10); },
-  volreset() { volApply(hash().slice(2), { op: 'reset' }); },
+  aplay(el) { audToggle(cur(), el.dataset.aid); },
+  audretry(el) { const id = cur(), e = (S.audq[id] || []).find(x => x.id === el.dataset.aid); if (e) { e.st = 'pending'; e.err = ''; setLogState(id, e.id, 'a_pending'); saveAudq(); refresh(); audFlush(id); } },
+  audiscard(el) { audDiscard(cur(), el.dataset.aid); },
+  logf(el) { const id = cur(); S.logf[id] = el.dataset.f; refresh(); },
+  volminus() { volDelta(cur(), -10); },
+  volplus() { volDelta(cur(), 10); },
+  volreset() { volApply(cur(), { op: 'reset' }); },
   vstart() { voiceStart(); },
   vcancel() { voiceAbort(); voiceUI(); },
   vclear() { setMsg(''); voice.last = ''; voiceSet('idle'); },
-  send() { doSend(hash().slice(2), false); },
-  call() { doSend(hash().slice(2), true); },
-  ping() { doPing(hash().slice(2)); },
+  send() { doSend(cur(), false); },
+  call() { doSend(cur(), true); },
+  ping() { doPing(cur()); },
   rename() {
-    const id = hash().slice(2), v = $('#rn').value.trim(); if (!v) return toast('El nom no pot estar buit.');
+    const id = cur(), v = $('#rn').value.trim(); if (!v) return toast('El nom no pot estar buit.');
     dev(id).name = v; saveDevices(); $('#dname').textContent = v; toast('Nom desat');
   },
   async del() {
-    const id = hash().slice(2), d = dev(id);
+    const id = cur(), d = dev(id);
     if (!await askDialog(`Eliminar «${d.name}»?`, 'S’esborraran d’aquest mòbil els missatges guardats d’aquesta IAIA i tot el que encara no s’hagi enviat. La IAIA i l’historial de la família no canvien.', [['ok', 'Sí, elimina-la', 'danger']])) return;
     if (S.busy[id]) S.busy[id].stop();
     S.tr.unwatch(id);
     (S.audq[id] || []).forEach(e => audBlob.del('out', e.id)); delete S.audq[id]; saveAudq(); delete S.remq[id]; delete S.remfail[id]; saveRemq(); saveDraft(id, '');
-    S.devices = S.devices.filter(x => x.id !== id); delete S.logs[id]; delete S.hist[id]; store.save('hist', S.hist); saveDevices(); saveLogs();
-    location.hash = 'inicio'; toast('IAIA eliminada');
+    S.devices = S.devices.filter(x => x.id !== id); delete S.logs[id]; delete S.hist[id]; store.save('hist', S.hist); delete S.seen[id]; store.save('seen', S.seen); delete S.result[id]; S.at = ''; saveDevices(); saveLogs();
+    if (hash() === 'inicio') render(); else location.hash = 'inicio'; toast('IAIA eliminada');
   },
   method(el) { S.add = Object.assign(S.add, { method: el.dataset.m, step: 2, err: '', code: '', busy: false }); render(); },
   back1() { S.add.step = 1; S.add.err = ''; render(); },
@@ -1145,6 +1267,7 @@ const actions = {
     const name = ($('#nm').value || '').trim() || 'IAIA', id = S.add.code;
     const me = $('#nm-me'); if (me && me.value.trim()) { S.settings.name = me.value.replace(/\s+/g, ' ').trim().slice(0, 30); store.save('settings', S.settings); }
     S.devices.push({ id, name }); saveDevices(); S.tr.watch(id);
+    if (isDemo()) demoSeed(id);
     S.add = { step: 1, method: null, code: '', name: 'IAIA', busy: false, err: '', found: '' };
     location.hash = 'd-' + id; toast('IAIA afegida ✓');
   },
@@ -1175,7 +1298,7 @@ app.addEventListener('change', e => {   // fields that change which others are v
 app.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (el && el.type !== 'checkbox' && actions[el.dataset.act]) actions[el.dataset.act](el); });
 app.addEventListener('change', e => { const el = e.target.closest('[data-act]'); if (el && el.type === 'checkbox' && actions[el.dataset.act]) actions[el.dataset.act](el); });
 app.addEventListener('input', e => {
-  if (e.target.id === 'msg') { $('#cnt').textContent = e.target.value.length + '/300'; saveDraft(hash().slice(2), e.target.value); syncSend(); }
+  if (e.target.id === 'msg') { $('#cnt').textContent = e.target.value.length + '/300'; saveDraft(cur(), e.target.value); syncSend(); }
   if (e.target.id === 'code') {
     const raw = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
     const f = [raw.slice(0, 4), raw.slice(4, 8), raw.slice(8, 12)].filter(Boolean).join('-');
@@ -1183,6 +1306,7 @@ app.addEventListener('input', e => {
     const b = $('#pairbtn'); if (b) b.disabled = !CODE_RE.test(f);
   }
 });
+app.addEventListener('toggle', e => { if (e.target.id === 'mgmt') S.mgmt = e.target.open; }, true);
 window.addEventListener('hashchange', () => { document.querySelectorAll('dialog.dlg').forEach(d => d.close('')); render(); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && (voice.st === 'rec' || voice.st === 'proc')) { voiceAbort(); voiceUI(); }
@@ -1358,8 +1482,8 @@ function vmAbort() { if (vm.st === 'idle') return; vmReset(); vmUI(); }
 function vmSet(st, msg) { vm.st = st; vm.msg = msg || ''; vmUI(); }
 function vmUI() {
   const bar = $('#vmbar'), b = $('#vmic'); if (!bar || !b) return;
-  const id = hash().slice(2), rec = vm.st === 'rec';
-  b.classList.toggle('rec', rec); b.setAttribute('aria-label', rec ? 'Atura la gravació del missatge de veu' : 'Grava un missatge de veu per a la IAIA');
+  const id = pageId(), rec = vm.st === 'rec';
+  b.classList.toggle('rec', rec); b.textContent = rec ? '⏹ Atura la gravació' : '🎤 Envia la teva veu';
   bar.hidden = vm.st === 'idle'; bar.classList.toggle('err', vm.st === 'err');
   const off = isOnline(id) ? '' : '<div class="vint">La IAIA no està connectada: es desarà al mòbil i s’enviarà quan torni.</div>';
   let h = '';
@@ -1423,7 +1547,7 @@ const AUTO_RELOAD_MS = 5 * 60 * 1000;
 const loadedAt = Date.now();
 function idleForReload() {
   if (hash() === 'nuevo' || hash() === 'ajustes') return false;
-  if (Object.keys(S.busy).length || $('#ping[data-busy]') || $('dialog[open]') || S.remui) return false;
+  if (Object.keys(S.busy).length || Object.keys(S.result).length || $('#ping[data-busy]') || $('dialog[open]') || S.remui) return false;
   if (voice.st === 'rec' || voice.st === 'proc' || vm.st !== 'idle' || AP.playing()) return false;
   const a = document.activeElement;
   if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return false;

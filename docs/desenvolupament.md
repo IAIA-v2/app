@@ -14,7 +14,7 @@ pip install pre-commit && pre-commit install
 python3 -m http.server 8080   # obre http://localhost:8080
 ```
 
-Mode demostració: Configuració → Simulador (no cal broker).
+Mode demostració: Configuració → Avançat → Simulador (no cal broker).
 
 ## Proves
 

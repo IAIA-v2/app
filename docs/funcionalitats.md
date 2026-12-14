@@ -6,6 +6,17 @@ Descripció detallada del que fa cada part. El protocol exacte dels missatges é
 
 El pont publica un batec cada 30 s a `iaia/<id>/status` (retingut). Si cau, el broker publica `online:false` (Last Will). L'app marca «Inactiva» també si passen més de 90 s sense senyal. Si és el mòbil el que no té connexió amb el servidor, es diu explícitament («El teu mòbil no està connectat») i la IAIA surt com a «Sense dades». Si el reconeixement de veu falla, surt «No pot escoltar».
 
+## La pàgina de la persona
+
+Si la família té una sola IAIA, l'**Inici** és directament la seva pàgina; si en té dues o més, és una llista amb una targeta per persona. L'ordre de la pàgina és:
+
+1. **Avisos:** recordatoris que han quedat «sense confirmació» (menys els «No important»). Surten de l'Inici al cap de 48 h. **Truca-li** prepara un missatge, sense enviar-lo.
+2. **Últim missatge** de la persona gran o la seva última resposta, amb la marca «Nou» a cada mòbil fins que s'ha vist.
+3. **Parlar-li:** escriure o dictar, **Truca i escolta**, **Envia la teva veu** o «Només que ho digui».
+4. **Missatges**, **Recordatoris** i, plegat, **Gestió** (estat del sistema, comprovació, volum, nom i eliminar).
+
+L'avís necessita que el pont publiqui l'historial (`history_publish`). El botó **Ja me n'ocupo** només apareix si la Raspberry ho permet; de moment només funciona a la demostració.
+
 ## Enviar un text
 
 L'app publica a `iaia/<id>/cmd` i el pont fa `speak` al bus d'OVOS. Respon a `iaia/<id>/ack` (`received` → `said`). Màxim 300 caràcters.
@@ -23,7 +34,7 @@ El **codi de sèrie** és el camí universal; el Bluetooth és un extra a Androi
 
 El primer cop que s'obre, l'app demana si es vol **connectar una IAIA real** o **provar la demostració**. A la demostració, una franja avisa a totes les pantalles que res no arriba a cap IAIA i les respostes són inventades.
 
-Tria «Prova la demostració» → **Afegeix** → «Amb el codi» → «Fes servir el codi de prova». Escriu un missatge: en demo el llegeix la veu del mòbil. **Configuració → Simulador** apaga la IAIA simulada i es veu l'estat gris «Inactiva».
+Tria «Prova la demostració» → **Afegeix** → «Amb el codi» → «Fes servir el codi de prova». Escriu un missatge: en demo el llegeix la veu del mòbil. **Configuració → Avançat: connexió → Simulador** apaga la IAIA simulada i es veu l'estat gris «Inactiva».
 
 ## Publicar a GitHub Pages
 
@@ -31,7 +42,7 @@ Settings → Pages → *Deploy from a branch* → `main` / (root). Quedarà a `h
 
 ## Comprova que respon (ping / pong)
 
-El botó **Comprova-ho** de la fitxa envia `{"type":"ping"}` i espera a `ack` la resposta `{"stage":"pong","ok":true,"bus":true}`. Mesura el temps d'anada i tornada, no fa parlar la IAIA i dona error si no hi ha pong en 8 s. `bus:false` vol dir que el pont és viu però no arriba a OVOS.
+El botó **Comprova-ho** (dins de **Gestió**) envia `{"type":"ping"}` i espera a `ack` la resposta `{"stage":"pong","ok":true,"bus":true}`. Mesura el temps d'anada i tornada, no fa parlar la IAIA i dona error si no hi ha pong en 8 s. `bus:false` vol dir que el pont és viu però no arriba a OVOS.
 
 ## Trucada: dir, escoltar i rebre la resposta
 
